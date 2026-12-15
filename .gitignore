@@ -11,3 +11,7 @@ __pycache__/
 *.pyc
 _backup/
 ether_macro.backup.py
+debug_shots/
+debug_*.png
+tests/shots/*.png
+tests/shots/*.jpg

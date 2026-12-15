@@ -6321,6 +6321,11 @@ class UnifiedApp:
                 return f
 
             def grab_raw() -> np.ndarray:
+                f = _grab_raw0()
+                _DEBUG_LAST_FRAME[0] = f
+                return f
+
+            def _grab_raw0() -> np.ndarray:
                 fh = get_fivem_hwnd()
                 is_fg = (not fh) or (user32.GetForegroundWindow() == fh)
                 if not is_fg and self.auto_switch_var.get():
@@ -6526,7 +6531,7 @@ class UnifiedApp:
                 for look in range(4):  # items can still be fading in: look a few times
                     f = grab_fullscreen()
                     has_dia = has_dia or find_item(f, "ore_diamond", "diamond", INV_ITEMS_ROI, 0.80) is not None
-                    gold = find_item(f, "ore_gold", "gold", INV_ITEMS_ROI, 0.70)
+                    gold = find_item(f, "ore_gold", "gold", INV_ITEMS_ROI, 0.85)
                     if gold is not None:
                         break
                     sleep_safe(0.4)
@@ -7360,6 +7365,47 @@ def run_video_test(video_path: str, lead_ms: float) -> None:
     print(f"[Video Test Complete] Total simulated SPACE presses: {bot.press_count}")
 
 
+DEBUG_SHOTS_DIR = os.path.join(APP_DIR, "debug_shots")
+DEBUG_SHOTS_KEEP = 50
+_DEBUG_LAST_FRAME: List[Optional[np.ndarray]] = [None]  # last frame the farm loop looked at
+
+
+class _DebugShotHandler(logging.Handler):
+    """On every farm WARNING/ERROR, save the last frame the bot looked at to debug_shots/,
+    named with the same time as the log line, so each failure has a picture."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self._last: Dict[str, float] = {}
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = record.getMessage()
+            if not (msg.startswith("[FARM]") or msg.startswith("[DIAMOND]")):
+                return
+            frame = _DEBUG_LAST_FRAME[0]
+            if frame is None:
+                return
+            key = msg[:40]
+            now = time.time()
+            if now - self._last.get(key, 0.0) < 20.0:  # same warning again soon: one picture is enough
+                return
+            self._last[key] = now
+            os.makedirs(DEBUG_SHOTS_DIR, exist_ok=True)
+            tag = re.sub(r"[^A-Za-z0-9]+", "_", msg.split("]", 1)[-1])[:40].strip("_") or "warn"
+            stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(record.created))
+            name = f"{stamp}_{int(record.msecs):03d}_{tag}.jpg"
+            cv2.imwrite(os.path.join(DEBUG_SHOTS_DIR, name), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            files = sorted(f for f in os.listdir(DEBUG_SHOTS_DIR) if f.endswith(".jpg"))
+            for old in files[:-DEBUG_SHOTS_KEEP]:
+                try:
+                    os.remove(os.path.join(DEBUG_SHOTS_DIR, old))
+                except OSError:
+                    pass
+        except Exception:
+            pass  # never let a debug picture break the bot
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Google Chrome (Ether Minigame & Auto Ore Farm 2-in-1)")
     parser.add_argument("--lead-ms", type=float, default=15.0, help="Lead compensation in ms")
@@ -7377,6 +7423,7 @@ def main() -> None:
             level=logging.INFO,
             format="%(asctime)s [%(levelname)s] %(message)s",
         )
+        logging.getLogger().addHandler(_DebugShotHandler())
         set_app_identity()
         restarted = "--restarted" in sys.argv
         busy = True

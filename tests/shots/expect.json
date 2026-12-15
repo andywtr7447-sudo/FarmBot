@@ -1,0 +1,4 @@
+{
+  "inv_no_gold.png": {"map": false, "inventory": true, "gold": false},
+  "inv_gold_9.png": {"map": false, "inventory": true, "gold": [1023, 597]}
+}
