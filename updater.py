@@ -36,6 +36,43 @@ def _request(url: str, token: str, accept: str) -> urllib.request.Request:
     return urllib.request.Request(url, headers=headers)
 
 
+def _fetch(url: str, token: str, accept: str, timeout: int) -> bytes:
+    """Download url. If Python can't verify the certificate (common on PCs with a stale
+    certificate store or antivirus HTTPS scanning), retry through Windows PowerShell,
+    which uses the Windows certificate store. Verification is never turned off."""
+    try:
+        with urllib.request.urlopen(_request(url, token, accept), timeout=timeout) as r:
+            return r.read()
+    except Exception as e:
+        if "CERTIFICATE_VERIFY_FAILED" not in str(e) and "SSL" not in str(e):
+            raise
+    import subprocess
+    import tempfile
+    fd, tmp = tempfile.mkstemp(suffix=".dl")
+    os.close(fd)
+    try:
+        env = dict(os.environ, FB_URL=url, FB_TOKEN=token, FB_ACCEPT=accept, FB_OUT=tmp)
+        script = (
+            "$ProgressPreference='SilentlyContinue';"
+            "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;"
+            "$h=@{'Accept'=$env:FB_ACCEPT;'User-Agent'='farmbot-updater'};"
+            "if($env:FB_TOKEN){$h['Authorization']='Bearer '+$env:FB_TOKEN};"
+            "Invoke-WebRequest -UseBasicParsing -Uri $env:FB_URL -Headers $h -OutFile $env:FB_OUT"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            env=env, check=True, timeout=timeout + 30, creationflags=0x08000000,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        with open(tmp, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def _is_protected(rel: str) -> bool:
     rel = rel.lower()
     return rel in PROTECTED or rel.startswith(PROTECTED_DIRS) or rel.endswith(".pyc")
@@ -56,10 +93,7 @@ def check_and_update(log=print) -> bool:
 
     try:
         api = f"https://api.github.com/repos/{repo}"
-        with urllib.request.urlopen(
-            _request(f"{api}/commits/{branch}", token, "application/vnd.github.sha"), timeout=10
-        ) as r:
-            latest = r.read().decode().strip()
+        latest = _fetch(f"{api}/commits/{branch}", token, "application/vnd.github.sha", 15).decode().strip()
         try:
             with open(VERSION_FILE, "r", encoding="utf-8") as f:
                 current = f.read().strip()
@@ -68,10 +102,7 @@ def check_and_update(log=print) -> bool:
         if not latest or latest == current:
             return False
 
-        with urllib.request.urlopen(
-            _request(f"{api}/zipball/{branch}", token, "application/vnd.github+json"), timeout=60
-        ) as r:
-            data = r.read()
+        data = _fetch(f"{api}/zipball/{branch}", token, "application/vnd.github+json", 60)
         zf = zipfile.ZipFile(io.BytesIO(data))
         names = [n for n in zf.namelist() if not n.endswith("/")]
         if not names:
