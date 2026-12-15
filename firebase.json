@@ -1,0 +1,10 @@
+{
+  "hosting": {
+    "public": ".",
+    "ignore": ["firebase.json", "database.rules.json", "SETUP REMOTE.txt", "**/.*", "**/node_modules/**"],
+    "headers": [
+      { "source": "**", "headers": [{ "key": "Cache-Control", "value": "no-store" }] }
+    ]
+  },
+  "database": { "rules": "database.rules.json" }
+}

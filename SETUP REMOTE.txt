@@ -1,0 +1,87 @@
+PHONE FROM ANYWHERE - one-time setup (about 10 minutes, free)
+=============================================================
+
+What you get: open one web link on any phone, on any network (mobile data too),
+log in with YOUR OWN username + password, and control YOUR OWN PC.
+Your friend makes his own username + password and controls only his own PC.
+Nobody can see or touch anybody else's bot.
+
+Only ONE person (you) does steps 1-5. Your friend only does the "Friend" part at the end.
+
+
+STEP 1 - Make the free Firebase project
+---------------------------------------
+1. Go to https://console.firebase.google.com and sign in with a Google account.
+2. "Create a project" -> any name -> you can switch Google Analytics OFF -> Create.
+3. Left menu: Build -> Authentication -> Get started -> Sign-in method ->
+   "Email/Password" -> turn ON "Email/Password" (NOT "Email link") -> Save.
+4. Left menu: Build -> Realtime Database -> Create database -> pick the closest location ->
+   start in LOCKED mode -> Enable.
+   Copy the URL shown at the top of the Data tab. It looks like
+   https://yourproject-default-rtdb.firebaseio.com   (or ...asia-southeast1.firebasedatabase.app)
+5. Click the gear icon (top left) -> Project settings -> General -> scroll to "Your apps" ->
+   click the </> (Web) icon -> give it any nickname -> Register app (skip Hosting).
+   It shows a block of code. Copy the value after apiKey:  "AIza...."
+
+
+STEP 2 - Fill in cloud.json
+---------------------------
+Open  remote\cloud.json  in Notepad and paste your two values:
+  "apiKey":      the AIza... key from step 1.5
+  "databaseURL": the https://...  URL from step 1.4 (no slash at the end)
+Leave "pageUrl" empty for now. Save.
+
+
+STEP 3 - Lock the database so every account only sees its own bot  (IMPORTANT)
+------------------------------------------------------------------------------
+Realtime Database -> Rules tab -> delete everything -> paste the whole content of
+remote\database.rules.json -> Publish.
+(Without this step the database stays locked and nothing works. Never leave it in test mode.)
+
+
+STEP 4 - Put the phone page online
+----------------------------------
+The page is the folder "remote" (index.html + cloud.json). Easiest way, nothing to install:
+  1. Go to https://app.netlify.com/drop  (free, make an account so the site does not expire).
+  2. Drag the whole "remote" folder onto the page.
+  3. You get a link like https://something.netlify.app  - that is your phone link.
+
+(Alternative, permanent Firebase link: install Node.js, open a terminal in the "remote" folder and run
+   npx firebase-tools login
+   npx firebase-tools deploy --only hosting
+ and use the link it prints.)
+
+Now open remote\cloud.json again and paste your phone link into "pageUrl". Save.
+(The app shows that link with a Copy button so you can send it to your phone.)
+
+
+STEP 5 - Create your account and connect your PC
+------------------------------------------------
+1. Open your phone link on your phone -> "New here? Create an account" -> pick a username + password.
+2. On the PC, start the bot -> Phone Alert tab -> card "Phone from anywhere":
+   type the SAME username + password -> press Connect.
+   It should say "Connected as ...".
+3. On the phone you now see your bot. Works on Wi-Fi, mobile data, anywhere.
+The bot app must be running on the PC with the card switched On.
+
+
+FRIEND (his own PC, his own login)
+----------------------------------
+1. Give him the whole FarmBot folder INCLUDING your filled-in remote\cloud.json
+   (it contains only the project's public web key and URL - no passwords).
+   Do NOT give him config.json (it has your Discord token and your password).
+2. He opens the same phone link -> Create an account with HIS username + password.
+3. On his PC: Phone Alert tab -> "Phone from anywhere" -> his username + password -> Connect.
+His account is a separate world: he never sees your bot, you never see his.
+
+
+Good to know
+------------
+- Passwords are checked by Google (Firebase Authentication). They are never stored in the page or the database.
+  The PC app keeps your password in config.json so it can reconnect - never share config.json.
+- After both of you have accounts you can stop strangers from making new ones:
+  Firebase -> Authentication -> Settings -> User actions -> untick "Enable create (sign-up)".
+- Forgot a password: Firebase -> Authentication -> Users -> delete that user, then create the account again.
+- Free plan is plenty for this. Keep the phone page closed when you are not using it
+  (it only talks to the cloud while it is open).
+- The old same-Wi-Fi panel still works as before. This is a second, separate way in.

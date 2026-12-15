@@ -1,0 +1,15 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "shot": {
+          ".validate": "newData.hasChildren(['ts']) && (!newData.hasChild('b64') || (newData.child('b64').isString() && newData.child('b64').val().length < 1500000))"
+        }
+      }
+    }
+  }
+}

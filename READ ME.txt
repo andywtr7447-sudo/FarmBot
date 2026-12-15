@@ -1,0 +1,26 @@
+FARM BOT - quick start
+======================
+
+1. Install Python 3.11 from python.org
+   (tick "Add python.exe to PATH" in the installer).
+2. Double-click "1 INSTALL (run once).bat".
+3. Double-click "2 START BOT.bat". Click Yes when Windows asks for admin.
+4. Game: 1920x1080 is best. If your screen is 16:10, turn on the 16:10 option in the app.
+
+Keys
+- Insert : show / hide the app window
+- F9     : start / stop farm
+- F10    : pause farm
+- F12    : stop
+
+Stop the bot: "3 STOP BOT.bat" (or the tray icon -> Quit).
+
+Optional extras (set them in the app, leave empty if you don't use them):
+- Discord bot: make your own bot at discord.com/developers, paste the token + channel id.
+- Alerts: paste your own Discord webhook URL.
+- Phone from anywhere (any network, your own username + password per person):
+  one-time setup in "remote\SETUP REMOTE.txt". Then in the app: Phone Alert tab ->
+  "Phone from anywhere" -> your username + password -> Connect.
+
+Your settings save to config.json in this folder. Never share that file:
+it holds your own Discord token and your phone-login password.
