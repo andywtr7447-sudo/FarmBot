@@ -1817,7 +1817,7 @@ button:disabled{opacity:.35}
 input[type=range]{width:100%;height:40px;accent-color:var(--blue)}
 input[type=text],input[type=number],input[type=password]{width:100%;font:inherit;padding:14px;border-radius:12px;border:0;background:var(--line);color:#fff;-webkit-user-select:text;user-select:text}
 .shot{width:100%;border-radius:12px;margin-top:10px;display:none}
-.tabs{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(5,1fr);background:#111113;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:5}
+.tabs{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,1fr);background:#111113;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:5}
 .tabs button{background:none;min-height:58px;font-size:12px;color:var(--mut);display:flex;flex-direction:column;align-items:center;gap:2px;font-weight:600;border-radius:12px}
 .tabs button i{font-style:normal;font-size:22px}
 .tabs button.act{color:#fff;background:#27272a}
@@ -1998,8 +1998,6 @@ input[type=text],input[type=number],input[type=password]{width:100%;font:inherit
 <nav class="tabs" id="tabs" style="display:none">
 <button class="act" data-p="farm"><i>⛏</i>Farm</button>
 <button data-p="ether"><i>⚡</i>Ether</button>
-<button data-p="safe"><i>🔐</i>Safe</button>
-<button data-p="shop"><i>🏪</i>Shop</button>
 <button data-p="more"><i>⚙</i>More</button>
 </nav>
 <div id="toast"></div>
@@ -2047,7 +2045,7 @@ function draw(s){
  if(!editing)$("target").value=s.notifyTarget||"";
  const wb=$("winBtn");wb.textContent=s.hidden?"👀 Show app":"🙈 Hide app";
  drawShops(s.shops||[]);
- txt("keys","PC keys: Farm "+s.keys.farm+" · Ether "+s.keys.ether+" · Safe "+s.keys.safe+" / type "+s.keys.safeType+" · Show/Hide "+s.keys.window+". (Change keys on the PC.)");
+ txt("keys","PC keys: Farm "+s.keys.farm+" · Ether "+s.keys.ether+" · Show/Hide"+s.keys.window+". (Change keys on the PC.)");
 }
 function fmtLeft(l){if(l==null)return"";if(l<600)return Math.floor(l/60)+":"+String(l%60).padStart(2,"0")+" left";return Math.round(l/60)+" min left"}
 function drawShops(a){
@@ -2795,14 +2793,9 @@ class UnifiedApp:
         self.vital_thread = threading.Thread(target=self._vital_monitor_worker, daemon=True)
         self.vital_thread.start()
 
-        self.safe_thread = threading.Thread(target=self._safe_watcher_worker, daemon=True)
-        self.safe_thread.start()
-
         self.discord_thread = threading.Thread(target=self._discord_bot_worker, daemon=True)
         self.discord_thread.start()
 
-        self.shop_thread = threading.Thread(target=self._shop_ping_worker, daemon=True)
-        self.shop_thread.start()
         self.precursor_thread = threading.Thread(target=self._precursor_worker, daemon=True)
         self.precursor_thread.start()
 
@@ -2837,15 +2830,11 @@ class UnifiedApp:
         # Each tab scrolls vertically, so nothing is cut off on small screens.
         self.farm_tab = self._scroll_tab(" ⛏ Ore Farm ")        # Tab 1: Auto Ore Farm
         self.ether_tab = self._scroll_tab(" 🎯 Ether ")          # Tab 2: Ether Minigame
-        self.safe_tab = self._scroll_tab(" 🔐 Safe Solver ")     # Tab 3: Godung Safe Solver
-        self.notify_tab = self._scroll_tab(" 🔔 Phone Alert ")   # Tab 4: Phone Alert
-        self.shop_tab = self._scroll_tab(" 🏪 Shops ")           # Tab 5: Family shop timers
+        self.notify_tab = self._scroll_tab(" 🔔 Phone Alert ")   # Tab 3: Phone Alert
 
         self._build_farm_tab()
         self._build_ether_tab()
-        self._build_safe_tab()
         self._build_notify_tab()
-        self._build_shop_tab()
         self._build_autoe_tab()
         self._build_global_footer()
         # Re-pack the notebook last so the footer is laid out first and can never be squeezed out.
@@ -6210,17 +6199,6 @@ class UnifiedApp:
                     self.toggle_ether()
                 toggle_was_down = t_down
 
-                # 5. Godung Safe Solver Toggle & Type Hotkeys (default F7 / F8)
-                st_down = bool(user32.GetAsyncKeyState(self.safe_toggle_vk) & 0x8000)
-                if st_down and not safe_toggle_was_down:
-                    self.toggle_safe_bot()
-                safe_toggle_was_down = st_down
-
-                stp_down = bool(user32.GetAsyncKeyState(self.safe_type_vk) & 0x8000)
-                if stp_down and not safe_type_was_down and time.time() > getattr(self, "_mute_hotkeys_until", 0.0):
-                    self.trigger_safe_type_password()
-                safe_type_was_down = stp_down
-
                 # 6. Show / Hide window hotkey (default Insert)
                 tr_down = bool(self.tray_toggle_vk) and bool(user32.GetAsyncKeyState(self.tray_toggle_vk) & 0x8000)
                 if tr_down and not tray_was_down:
@@ -6279,6 +6257,33 @@ class UnifiedApp:
     # Worker 2: Auto Ore Farm Worker Loop
     # -----------------------------------------------------------------------
     def _auto_farm_worker(self) -> None:
+        """Crash guard: if the farm loop dies on an unexpected error, log it, alert the phone and restart it."""
+        crashes: List[float] = []
+        while self.running:
+            try:
+                self._auto_farm_worker_inner()
+                return  # normal exit (app closing)
+            except Exception as e:
+                import traceback
+                logging.error(f"[FARM] Farm loop crashed: {e}\n{traceback.format_exc()}")
+                now = time.time()
+                crashes = [t for t in crashes if now - t < 600] + [now]
+                if len(crashes) > 5:
+                    self.farm_status_text = "❌ Farm crashed repeatedly - stopped"
+                    try:
+                        self.trigger_phone_alert("Farm stopped", f"Farm crashed {len(crashes)} times in 10 min and was stopped. Last error: {e}")
+                    except Exception:
+                        pass
+                    self.farm_enabled = False
+                    return
+                self.farm_status_text = "⚠️ Farm error - restarting..."
+                try:
+                    self.trigger_phone_alert("Farm error", f"Farm loop crashed ({e}). Restarting automatically.")
+                except Exception:
+                    pass
+                time.sleep(3.0)
+
+    def _auto_farm_worker_inner(self) -> None:
         mss_cls = getattr(mss, "MSS", mss.mss)
         with mss_cls() as sct:
             mon_idx = min(max(1, int(self.monitor_var.get())), len(sct.monitors) - 1)

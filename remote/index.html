@@ -49,7 +49,7 @@ button:disabled{opacity:.35}
 input[type=range]{width:100%;height:40px;accent-color:var(--blue)}
 input[type=text],input[type=number],input[type=password]{width:100%;font:inherit;padding:14px;border-radius:12px;border:0;background:var(--line);color:#fff;-webkit-user-select:text;user-select:text}
 .shot{width:100%;border-radius:12px;margin-top:10px;display:none}
-.tabs{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(5,1fr);background:#111113;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:5}
+.tabs{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,1fr);background:#111113;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:5}
 .tabs button{background:none;min-height:58px;font-size:12px;color:var(--mut);display:flex;flex-direction:column;align-items:center;gap:2px;font-weight:600;border-radius:12px}
 .tabs button i{font-style:normal;font-size:22px}
 .tabs button.act{color:#fff;background:#27272a}
@@ -235,8 +235,6 @@ input[type=text],input[type=number],input[type=password]{width:100%;font:inherit
 <nav class="tabs" id="tabs" style="display:none">
 <button class="act" data-p="farm"><i>⛏</i>Farm</button>
 <button data-p="ether"><i>⚡</i>Ether</button>
-<button data-p="safe"><i>🔐</i>Safe</button>
-<button data-p="shop"><i>🏪</i>Shop</button>
 <button data-p="more"><i>⚙</i>More</button>
 </nav>
 <div id="toast"></div>
@@ -325,7 +323,7 @@ function draw(s){
  if(!editing)$("target").value=s.notifyTarget||"";
  const wb=$("winBtn");wb.textContent=s.hidden?"👀 Show app":"🙈 Hide app";
  drawShops(s.shops||[]);
- txt("keys","PC keys: Farm "+s.keys.farm+" · Ether "+s.keys.ether+" · Safe "+s.keys.safe+" / type "+s.keys.safeType+" · Show/Hide "+s.keys.window+". (Change keys on the PC.)");
+ txt("keys","PC keys: Farm "+s.keys.farm+" · Ether "+s.keys.ether+" · Show/Hide"+s.keys.window+". (Change keys on the PC.)");
 }
 function fmtLeft(l){if(l==null)return"";if(l<600)return Math.floor(l/60)+":"+String(l%60).padStart(2,"0")+" left";return Math.round(l/60)+" min left"}
 function drawShops(a){
