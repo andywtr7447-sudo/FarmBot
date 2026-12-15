@@ -6490,6 +6490,15 @@ class UnifiedApp:
                     sleep_safe(0.5)
 
             def destroy_gold_check_diamond() -> Tuple[bool, bool]:
+                # The open T inventory can look like the pause map: the map check would press ESC
+                # and close the inventory. Turn the map check off while we work in it.
+                map_check_t[0] = time.perf_counter() + 3600.0
+                try:
+                    return _destroy_gold_check_diamond()
+                finally:
+                    map_check_t[0] = 0.0
+
+            def _destroy_gold_check_diamond() -> Tuple[bool, bool]:
                 """T inventory -> click gold -> ทำลายไอเทม -> max -> ดำเนินการ -> wait bar.
                 Returns (ok, has_diamond)."""
                 opened = False
