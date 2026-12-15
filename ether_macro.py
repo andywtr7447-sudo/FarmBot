@@ -2616,11 +2616,18 @@ class UnifiedApp:
 
         self.root.title("Google Chrome")
         # Fit the screen: never taller than the usable height (leaves room for the taskbar).
+        # Width follows Windows display scaling (125% / 150% laptops have bigger text, so the
+        # window must be wider or tab names and the footer get cut off).
         _sw, _sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        _h = max(480, min(900, _sh - 100))
-        self.root.geometry(f"520x{_h}+{max(0, (_sw - 520) // 2)}+{max(0, (_sh - _h) // 2 - 20)}")
-        self.root.minsize(520, 420)
-        self.root.resizable(False, True)
+        try:
+            _scale = max(1.0, min(2.0, self.root.winfo_fpixels("1i") / 96.0))
+        except Exception:
+            _scale = 1.0
+        _w = min(int(520 * _scale), _sw - 40)
+        _h = max(480, min(int(900 * max(1.0, _scale * 0.9)), _sh - 100))
+        self.root.geometry(f"{_w}x{_h}+{max(0, (_sw - _w) // 2)}+{max(0, (_sh - _h) // 2 - 20)}")
+        self.root.minsize(min(520, _w), 420)
+        self.root.resizable(True, True)
         self.root.configure(bg="#18181B")
 
         if os.path.exists(ICON_PATH):
@@ -5412,10 +5419,13 @@ class UnifiedApp:
             command=self._on_topmost_change,
         ).pack(side="left", padx=8)
 
+        # Own row under the checkboxes so it never crowds them out on narrow windows.
+        upd_row = tk.Frame(footer_wrap, bg="#18181B")
+        upd_row.pack(fill="x", side="top", pady=(3, 0))
         self.update_btn = tk.Button(
-            footer, text="Check for updates", command=self._check_updates_clicked,
+            upd_row, text="Check for updates", command=self._check_updates_clicked,
             bg="#27272A", fg="#E4E4E7", activebackground="#3F3F46", activeforeground="#FFFFFF",
-            relief="flat", font=("Segoe UI", 8), padx=8, bd=0,
+            relief="flat", font=("Segoe UI", 8), padx=8, bd=0, cursor="hand2",
         )
         self.update_btn.pack(side="right")
 
