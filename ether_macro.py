@@ -2518,8 +2518,12 @@ class UnifiedApp:
         self.cfg = load_config()
 
         self.root.title("Google Chrome")
-        self.root.geometry("520x900")
-        self.root.resizable(False, False)
+        # Fit the screen: never taller than the usable height (leaves room for the taskbar).
+        _sw, _sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        _h = max(480, min(900, _sh - 100))
+        self.root.geometry(f"520x{_h}+{max(0, (_sw - 520) // 2)}+{max(0, (_sh - _h) // 2 - 20)}")
+        self.root.minsize(520, 420)
+        self.root.resizable(False, True)
         self.root.configure(bg="#18181B")
 
         if os.path.exists(ICON_PATH):
@@ -2726,25 +2730,12 @@ class UnifiedApp:
         self.notebook = ttk.Notebook(self.root, style="Dark.TNotebook")
         self.notebook.pack(fill="both", expand=True, padx=12, pady=(10, 4))
 
-        # Tab 1: Auto Ore Farm
-        self.farm_tab = tk.Frame(self.notebook, bg="#18181B")
-        self.notebook.add(self.farm_tab, text=" ⛏ Ore Farm ")
-
-        # Tab 2: Ether Minigame
-        self.ether_tab = tk.Frame(self.notebook, bg="#18181B")
-        self.notebook.add(self.ether_tab, text=" 🎯 Ether ")
-
-        # Tab 3: Godung Safe Solver
-        self.safe_tab = tk.Frame(self.notebook, bg="#18181B")
-        self.notebook.add(self.safe_tab, text=" 🔐 Safe Solver ")
-
-        # Tab 4: Phone Alert
-        self.notify_tab = tk.Frame(self.notebook, bg="#18181B")
-        self.notebook.add(self.notify_tab, text=" 🔔 Phone Alert ")
-
-        # Tab 5: Family shop timers
-        self.shop_tab = tk.Frame(self.notebook, bg="#18181B")
-        self.notebook.add(self.shop_tab, text=" 🏪 Shops ")
+        # Each tab scrolls vertically, so nothing is cut off on small screens.
+        self.farm_tab = self._scroll_tab(" ⛏ Ore Farm ")        # Tab 1: Auto Ore Farm
+        self.ether_tab = self._scroll_tab(" 🎯 Ether ")          # Tab 2: Ether Minigame
+        self.safe_tab = self._scroll_tab(" 🔐 Safe Solver ")     # Tab 3: Godung Safe Solver
+        self.notify_tab = self._scroll_tab(" 🔔 Phone Alert ")   # Tab 4: Phone Alert
+        self.shop_tab = self._scroll_tab(" 🏪 Shops ")           # Tab 5: Family shop timers
 
         self._build_farm_tab()
         self._build_ether_tab()
@@ -2753,6 +2744,41 @@ class UnifiedApp:
         self._build_shop_tab()
         self._build_autoe_tab()
         self._build_global_footer()
+        # Re-pack the notebook last so the footer is laid out first and can never be squeezed out.
+        self.notebook.pack_forget()
+        self.notebook.pack(fill="both", expand=True, padx=12, pady=(10, 4))
+
+    def _scroll_tab(self, text: str) -> tk.Frame:
+        """Add a vertically scrollable tab to the notebook; returns the frame to build into."""
+        bg = "#18181B"
+        outer = tk.Frame(self.notebook, bg=bg)
+        canvas = tk.Canvas(outer, bg=bg, highlightthickness=0, bd=0)
+        bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas, bg=bg)
+        win = canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+
+        def on_inner(_e=None) -> None:
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            need = inner.winfo_reqheight() > canvas.winfo_height()
+            if need and not bar.winfo_ismapped():
+                bar.pack(side="right", fill="y")
+            elif not need and bar.winfo_ismapped():
+                bar.pack_forget()
+
+        inner.bind("<Configure>", on_inner)
+        canvas.bind("<Configure>", lambda e: (canvas.itemconfigure(win, width=e.width), on_inner()))
+
+        def wheel(e) -> None:
+            if inner.winfo_reqheight() > canvas.winfo_height():
+                canvas.yview_scroll(int(-e.delta / 120), "units")
+
+        outer.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", wheel))
+        outer.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+        self.notebook.add(outer, text=text)
+        return inner
 
     # -----------------------------------------------------------------------
     # TAB 1: Auto Ore Farm UI

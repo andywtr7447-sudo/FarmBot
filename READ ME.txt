@@ -12,8 +12,6 @@ Keys
 - F9     : start / stop farm
 - F10    : pause farm
 - F12    : stop
-yo hey
-
 
 Stop the bot: "3 STOP BOT.bat" (or the tray icon -> Quit).
 

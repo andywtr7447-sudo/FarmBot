@@ -1,0 +1,13 @@
+# Private / per-user files: never commit these
+config.json
+update.json
+.version
+farm.log
+ore_count.json
+remote/cloud.json
+
+# Generated / local
+__pycache__/
+*.pyc
+_backup/
+ether_macro.backup.py
