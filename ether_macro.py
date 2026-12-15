@@ -6389,7 +6389,7 @@ class UnifiedApp:
                         break
                     self.farm_status_text = f"💎 Pressing T to open inventory ({attempt}/3)..."
                     press_key_scancode(VK_T, hold_ms=100.0)
-                    if wait_for_tpl("inv_header", INV_HDR_ROI, timeout=3.0, thresh=0.8):
+                    if wait_for_tpl("inv_header", INV_HDR_ROI, timeout=1.5, thresh=0.8):
                         opened = True
                         break
                     sleep_safe(0.6)
@@ -6650,6 +6650,7 @@ class UnifiedApp:
                     start_mine_t = time.perf_counter()
                     toast_streak = 0
                     x40_streak = 0
+                    x40_seen_t = None
 
                     while self.running and self.farm_enabled:
                         while self.farm_paused and self.farm_enabled and self.running:
@@ -6678,15 +6679,17 @@ class UnifiedApp:
                                 x40_streak = x40_streak + 1 if vision.check_mining_reached_x40(f) else 0
                                 if x40_streak >= 2:
                                     saw_x40 = True
+                                    x40_seen_t = time.perf_counter()
                                     logging.info(f"[FARM] {target_ore} reached x40! Waiting for mining box to disappear...")
                                     self.farm_status_text = f"{ORE_LABELS[target_ore]} reached x40! Waiting for box to disappear..."
                         else:
                             # Box is NOT visible on screen
                             if saw_x40:
                                 box_gone_streak += 1
-                                # Confirm box remains gone for at least 1.0s (4 consecutive checks at 0.25s)
-                                if box_gone_streak >= 4:
-                                    logging.info("[FARM] Mining box disappeared after x40! Proceeding to open trunk.")
+                                # Confirm box remains gone for ~0.75s (3 consecutive checks at 0.25s)
+                                if box_gone_streak >= 3:
+                                    _lag = (time.perf_counter() - x40_seen_t) if x40_seen_t else 0.0
+                                    logging.info(f"[FARM] Mining box disappeared {_lag:.1f}s after x40. Proceeding to open trunk.")
                                     self.farm_status_text = f"Mining complete (x40 reached & box disappeared). Opening trunk..."
                                     break
                             else:
@@ -6734,9 +6737,9 @@ class UnifiedApp:
                             except Exception:
                                 pass
                         focus_window(fivem_h)
-                        sleep_safe(0.4)
+                        sleep_safe(0.2)
 
-                sleep_safe(0.8)
+                sleep_safe(0.3)
 
                 diamond_mode = (mode == "diamond")
                 if diamond_mode:
@@ -6776,6 +6779,7 @@ class UnifiedApp:
                     return False, f"inv_header conf={inv_m.confidence:.3f}"
 
                 opened_trunk = False
+                _t4 = time.perf_counter()
                 for attempt in range(1, 6):
                     if not self.farm_enabled:
                         break
@@ -6791,12 +6795,15 @@ class UnifiedApp:
                         logging.info(f"[FARM] Pressing H to open vehicle menu ({attempt}/5)...")
                         self.farm_status_text = f"Pressing H to open vehicle menu ({attempt}/5)..."
                         press_key_scancode(VK_H, hold_ms=100.0)
+                        _th = time.perf_counter()
                         open_btn = wait_for_tpl("btn_open_trunk", (1140, 740, 1640, 900), timeout=4.0, thresh=0.72)
+                        logging.info(f"[TIME] H pressed -> 'open trunk' button seen: {time.perf_counter() - _th:.2f}s")
 
                     if open_btn and open_btn.found:
                         logging.info(f"[FARM] Clicking 'เปิดท้ายรถ' at ({open_btn.center_x}, {open_btn.center_y}) conf={open_btn.confidence:.3f}")
                         self.farm_status_text = f"Clicking 'เปิดท้ายรถ' at ({open_btn.center_x}, {open_btn.center_y})..."
                         mouse_click(open_btn.center_x, open_btn.center_y)
+                        _tc = time.perf_counter()
                         deadline = time.perf_counter() + 5.0
                         last_reason = ""
                         while self.farm_enabled and time.perf_counter() < deadline:
@@ -6806,6 +6813,7 @@ class UnifiedApp:
                                 last_reason = open_reason
                             if is_open:
                                 logging.info(f"[FARM] Trunk confirmed open ({open_reason})")
+                                logging.info(f"[TIME] click -> trunk open: {time.perf_counter() - _tc:.2f}s, total to open trunk: {time.perf_counter() - _t4:.2f}s")
                                 nx, ny = vision.scale_pt(500, 500)
                                 user32.SetCursorPos(nx, ny)
                                 sleep_safe(0.15)
