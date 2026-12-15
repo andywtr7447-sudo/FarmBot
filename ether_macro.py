@@ -6829,6 +6829,13 @@ class UnifiedApp:
                                             self.farm_status_text = "Mining batch complete. Opening trunk..."
                                             break
                                         logging.warning(f"[FARM] Mining box disappeared early ({mine_elapsed:.1f}s) before x40.")
+                                        if mode == "diamond":
+                                            # x40 may have been missed while gold is already full: check the bag
+                                            # now instead of trying to mine (which fails while gold is full).
+                                            saw_x40 = True
+                                            logging.info("[DIAMOND] Checking the bag for gold now (x40 may have been missed)")
+                                            self.farm_status_text = "💎 Box closed early. Checking gold in bag..."
+                                            break
                                         self.farm_status_text = "Mining box disappeared early before x40. Retrying..."
                                         break
                                 if time.perf_counter() - start_mine_t > 300.0:
