@@ -951,6 +951,100 @@ class MatchResult:
 
 
 WIN_OCR_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "win_ocr.ps1")
+WIN_OCR_SERVER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "win_ocr_server.ps1")
+
+
+class _OcrServer:
+    """Keeps ONE PowerShell OCR process alive so each read skips the ~1-3 s startup.
+    recognize() returns the output lines, or None if the server can't be used
+    (the caller then falls back to the old one-process-per-read way)."""
+
+    def __init__(self) -> None:
+        self._proc = None
+        self._q: "queue.Queue[Optional[str]]" = queue.Queue()
+        self._lock = threading.Lock()
+        self._fails = 0
+
+    def _reader(self, proc, q) -> None:
+        try:
+            for raw in iter(proc.stdout.readline, b""):
+                q.put(raw.decode("utf-8", "ignore").strip())
+        except Exception:
+            pass
+        q.put(None)
+
+    def _kill(self) -> None:
+        p, self._proc = self._proc, None
+        if p is not None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+    def _start(self) -> bool:
+        import subprocess
+        self._kill()
+        self._q = queue.Queue()
+        try:
+            self._proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WIN_OCR_SERVER_SCRIPT],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=0x08000000,
+            )
+        except Exception as e:
+            logging.warning(f"[OCR] server start failed: {e}")
+            self._proc = None
+            return False
+        threading.Thread(target=self._reader, args=(self._proc, self._q), daemon=True).start()
+        try:  # wait for the engine to load
+            while True:
+                line = self._q.get(timeout=15.0)
+                if line is None:
+                    self._kill()
+                    return False
+                if line == "READY":
+                    return True
+        except queue.Empty:
+            self._kill()
+            return False
+
+    def recognize(self, path: str, timeout: float = 8.0) -> Optional[List[str]]:
+        if self._fails >= 3 or not os.path.exists(WIN_OCR_SERVER_SCRIPT):
+            return None
+        with self._lock:
+            try:
+                if self._proc is None or self._proc.poll() is not None:
+                    if not self._start():
+                        self._fails += 1
+                        return None
+                while not self._q.empty():  # drop stale output
+                    self._q.get_nowait()
+                self._proc.stdin.write((path + "\n").encode("utf-8"))
+                self._proc.stdin.flush()
+                lines: List[str] = []
+                deadline = time.perf_counter() + timeout
+                while True:
+                    left = deadline - time.perf_counter()
+                    if left <= 0:
+                        raise queue.Empty
+                    line = self._q.get(timeout=left)
+                    if line is None:
+                        raise RuntimeError("OCR server exited")
+                    if line == "END":
+                        break
+                    if line.startswith("ERR|"):
+                        raise RuntimeError(line)
+                    lines.append(line)
+                self._fails = 0
+                return lines
+            except Exception as e:
+                logging.warning(f"[OCR] server failed, using fallback: {e}")
+                self._fails += 1
+                self._kill()
+                return None
+
+
+_OCR_SERVER = _OcrServer()
 
 
 def win_ocr(img_bgr: np.ndarray, scale: int = 4, thresh: int = 150) -> List[Tuple[str, int, int, int, int]]:
@@ -969,12 +1063,15 @@ def win_ocr(img_bgr: np.ndarray, scale: int = 4, thresh: int = 150) -> List[Tupl
     os.close(fd)
     try:
         cv2.imwrite(path, t)
-        r = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WIN_OCR_SCRIPT, path],
-            capture_output=True, timeout=8, creationflags=0x08000000,
-        )
+        lines = _OCR_SERVER.recognize(path)  # fast: engine already loaded in a background process
+        if lines is None:  # server unavailable: old one-process-per-read way
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WIN_OCR_SCRIPT, path],
+                capture_output=True, timeout=8, creationflags=0x08000000,
+            )
+            lines = r.stdout.decode("utf-8", "ignore").splitlines()
         out = []
-        for line in r.stdout.decode("utf-8", "ignore").splitlines():
+        for line in lines:
             parts = line.strip().split("|")
             if len(parts) != 5:
                 continue
