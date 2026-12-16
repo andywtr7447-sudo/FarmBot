@@ -1648,6 +1648,7 @@ CLOUD_JSON_PATH = os.path.join(APP_DIR, "remote", "cloud.json")
 ORE_COUNT_PATH = os.path.join(APP_DIR, "ore_count.json")
 ORE_COUNT_CHANNEL_DEFAULT = ""  # #ore-count
 ORE_ICONS = {"gold": "🟨", "iron": "⬜", "copper": "🟫", "diamond": "💎"}
+NOTIFY_ORE_KEYS = ("diamond", "gold", "copper", "iron")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 ICON_PATH = os.path.join(APP_DIR, "chrome.ico")
 TEMPLATES_DIR = Path(os.path.join(APP_DIR, "templates"))
@@ -2406,6 +2407,10 @@ DEFAULT_CONFIG = {
     "notify_on_process_done": True,
     "notify_screenshot": True,
     "notify_every_cycles": 0,
+    "notify_every_diamond": 0,
+    "notify_every_gold": 0,
+    "notify_every_copper": 0,
+    "notify_every_iron": 0,
     "safe_enabled": False,
     "safe_toggle_vk": VK_F7,
     "safe_type_vk": VK_F8,
@@ -2716,6 +2721,10 @@ class UnifiedApp:
         self.notify_on_process_done_var = tk.BooleanVar(value=bool(self.cfg.get("notify_on_process_done", True)))
         self.notify_screenshot_var = tk.BooleanVar(value=bool(self.cfg.get("notify_screenshot", True)))
         self.notify_every_var = tk.StringVar(value=str(self._notify_every_from(self.cfg.get("notify_every_cycles", 0))))
+        self.notify_ore_vars = {
+            k: tk.StringVar(value=str(self._notify_every_from(self.cfg.get(f"notify_every_{k}", 0))))
+            for k in NOTIFY_ORE_KEYS
+        }
         self.consecutive_failures: int = 0
 
         # --- Discord Remote Control State ---
@@ -3875,19 +3884,26 @@ class UnifiedApp:
         )
         self.chk_notify_full.pack(anchor="w", pady=1)
 
-        every_row = tk.Frame(trig_frame, bg="#27272A")
-        every_row.pack(anchor="w", pady=1)
-        tk.Label(every_row, text="🔁 แจ้งเตือนทุก ๆ", font=("Segoe UI", 8), fg="#38BDF8", bg="#27272A").pack(side="left")
-        every_ent = tk.Entry(
-            every_row, textvariable=self.notify_every_var, width=4, font=("Segoe UI", 9), justify="center",
-            bg="#18181B", fg="#FAFAFA", insertbackground="#FFFFFF", relief="flat",
-        )
-        every_ent.pack(side="left", padx=4, ipady=2)
-        every_ent.bind("<Return>", self._on_settings_change)
-        every_ent.bind("<FocusOut>", self._on_settings_change)
+        def _every_row(var: tk.StringVar, before: str, after: str) -> None:
+            row = tk.Frame(trig_frame, bg="#27272A")
+            row.pack(anchor="w", pady=1)
+            tk.Label(row, text=before, font=("Segoe UI", 8), fg="#38BDF8", bg="#27272A").pack(side="left")
+            ent = tk.Entry(
+                row, textvariable=var, width=5, font=("Segoe UI", 9), justify="center",
+                bg="#18181B", fg="#FAFAFA", insertbackground="#FFFFFF", relief="flat",
+            )
+            ent.pack(side="left", padx=4, ipady=2)
+            ent.bind("<Return>", self._on_settings_change)
+            ent.bind("<FocusOut>", self._on_settings_change)
+            tk.Label(row, text=after, font=("Segoe UI", 8), fg="#38BDF8", bg="#27272A").pack(side="left")
+
         tk.Label(
-            every_row, text="รอบที่ฟาร์มเสร็จ (0 = ปิด)", font=("Segoe UI", 8), fg="#38BDF8", bg="#27272A",
-        ).pack(side="left")
+            trig_frame, text="แจ้งเตือนเมื่อเก็บแร่ได้ครบทุก ๆ N ชิ้น (0 = ปิด) · ข้อความบอกยอดรวมทุกเครื่องด้วย",
+            font=("Segoe UI", 8, "bold"), fg="#A1A1AA", bg="#27272A",
+        ).pack(anchor="w", pady=(6, 0))
+        for k in NOTIFY_ORE_KEYS:
+            _every_row(self.notify_ore_vars[k], f"{ORE_ICONS.get(k, '')} ทุก ๆ", f"{k.capitalize()}")
+        _every_row(self.notify_every_var, "🔁 ทุก ๆ", "รอบที่ฟาร์มเสร็จ")
 
         tk.Checkbutton(
             trig_frame,
@@ -3955,9 +3971,15 @@ class UnifiedApp:
         if not target:
             return
         img_to_send = image_bgr if bool(self.notify_screenshot_var.get()) else None
+        pc = getattr(self, "cloud_pc", "") or default_pc_name()
+        title = f"[{pc}] {title}"
 
         def _worker() -> None:
-            ok, info = send_phone_notification(target, title, message, img_to_send)
+            body = message
+            tot = self._all_pcs_totals()
+            if tot:
+                body += "\n" + tot
+            ok, info = send_phone_notification(target, title, body, img_to_send)
             logging.info(f"[NOTIFY] {info}")
             try:
                 if hasattr(self, "notify_status_lbl"):
@@ -3967,6 +3989,30 @@ class UnifiedApp:
                 pass
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _all_pcs_totals(self) -> str:
+        """'All 2 PCs: ...' line from the phone cloud, or '' (one PC / not connected)."""
+        link = getattr(self, "cloud_link", None)
+        if link is None:
+            return ""
+        try:
+            import copy
+            link = copy.copy(link)  # own copy: the cloud thread keeps using the original
+            link.prefix = ""
+            names = link.db("GET", "bots", query="&shallow=true") or {}
+            if len(names) < 2:
+                return ""
+            tot = {k: 0 for k in ("cycles",) + NOTIFY_ORE_KEYS}
+            for name in names:
+                j = link.db("GET", f"bots/{name}/status/j")
+                st = json.loads(j) if isinstance(j, str) else (j or {})
+                for k in tot:
+                    tot[k] += int(st.get(k, 0) or 0)
+            ores = ", ".join(f"{ORE_ICONS.get(k, '')}{tot[k]} {k}" for k in NOTIFY_ORE_KEYS if tot[k])
+            return f"All {len(names)} PCs: {tot['cycles']} cycles" + (f" | {ores}" if ores else "")
+        except Exception as e:
+            logging.info(f"[NOTIFY] Could not read all-PC totals: {e}")
+            return ""
 
     def test_phone_alert(self) -> None:
         self._on_settings_change()
@@ -4719,6 +4765,7 @@ class UnifiedApp:
                     new.db("DELETE", "reply")
                     new.db("DELETE", "cmd")
                     link, link_key = new, key
+                    self.cloud_link = new
                     last_push, last_watch_val, last_watch_change, push_now = 0.0, None, 0.0, True
                     logging.info(f"[CLOUD] Signed in as {user}, PC name {pc}")
                     self._cloud_set_status(f"✅ Connected as {user} (this PC: {pc}). Log in with the same details on your phone.", True)
@@ -5131,6 +5178,7 @@ class UnifiedApp:
             "safeBadge": badge, "safeTimer": timer, "safeHist": hist,
             "notifyTarget": self.notify_target_var.get(),
             "notifyEvery": self._notify_every_from(self.cfg.get("notify_every_cycles", 0)),
+            "notifyOre": {k: self._notify_every_from(self.cfg.get(f"notify_every_{k}", 0)) for k in NOTIFY_ORE_KEYS},
             "monitor": int(self.monitor_var.get()),
             "keys": {
                 "farm": vk_to_name(self.farm_toggle_vk), "ether": vk_to_name(self.ether_toggle_vk),
@@ -5201,10 +5249,16 @@ class UnifiedApp:
             self.reset_safe_state()
             return "Safe reset"
         if a == "notify_every":
-            self.notify_every_var.set(str(self._notify_every_from(v)))
+            k = str(v.get("k", "")) if isinstance(v, dict) else "cycles"
+            n = self._notify_every_from(v.get("n", 0) if isinstance(v, dict) else v)
+            if k == "cycles":
+                self.notify_every_var.set(str(n))
+            elif k in self.notify_ore_vars:
+                self.notify_ore_vars[k].set(str(n))
+            else:
+                return "Unknown alert"
             self._on_settings_change()
-            n = self._notify_every_from(self.cfg.get("notify_every_cycles", 0))
-            return f"Alert every {n} cycles" if n else "Cycle alerts off"
+            return f"Alert every {n} {k}" if n else f"{k.capitalize()} alerts off"
         if a == "notify_target":
             self.notify_target_var.set(str(v).strip())
             self._on_settings_change()
@@ -5697,6 +5751,9 @@ class UnifiedApp:
         self.cfg["notify_screenshot"] = bool(self.notify_screenshot_var.get())
         self.cfg["notify_every_cycles"] = self._notify_every_from(self.notify_every_var.get())
         self.notify_every_var.set(str(self.cfg["notify_every_cycles"]))
+        for k, var in self.notify_ore_vars.items():
+            self.cfg[f"notify_every_{k}"] = self._notify_every_from(var.get())
+            var.set(str(self.cfg[f"notify_every_{k}"]))
         self.cfg["safe_enabled"] = self.safe_enabled
         self.cfg["safe_toggle_vk"] = self.safe_toggle_vk
         self.cfg["safe_type_vk"] = self.safe_type_vk
@@ -5892,25 +5949,34 @@ class UnifiedApp:
         except (TypeError, ValueError):
             return 0
 
+    def _count_of(self, k: str) -> int:
+        if k == "cycles":
+            return int(self.batches_completed)
+        return int(getattr(self, f"{k}_count", 0) or 0)
+
     def _cycle_notify(self) -> None:
-        """Phone alert every N finished farm cycles (N from the Phone Alert tab, 0 = off)."""
-        done = self.batches_completed
-        last = getattr(self, "_cn_last", None)
-        self._cn_last = done
-        if last is None or done <= last or not self.farm_enabled:
-            return  # first look, no new cycle, or counts were reset
-        every = self._notify_every_from(self.cfg.get("notify_every_cycles", 0))
-        if every <= 0 or done // every == last // every:
+        """Phone alert each time cycles / an ore count passes a multiple of N (0 = off)."""
+        last_all = getattr(self, "_cn_last", None)
+        now_all = {k: self._count_of(k) for k in ("cycles",) + NOTIFY_ORE_KEYS}
+        self._cn_last = now_all
+        if last_all is None or not self.farm_enabled:
             return
-        pc = getattr(self, "cloud_pc", "") or default_pc_name()
-        ore = getattr(self, "trunk_ore", {}) or {}
-        ore_txt = ", ".join(f"{k} {v}" for k, v in ore.items() if v)
+        lines = []
+        for k, done in now_all.items():
+            last = last_all.get(k, 0)
+            every = self._notify_every_from(self.cfg.get(f"notify_every_{k}", 0))
+            if every <= 0 or done <= last or done // every == last // every:
+                continue  # off, no change, counts reset, or no new multiple of N
+            lines.append((k, done))
+        if not lines:
+            return
+        icon = {"cycles": "🔁", **ORE_ICONS}
+        title = " · ".join(f"{icon.get(k, '')} {n} {k if k == 'cycles' else k.capitalize()}" for k, n in lines)
         wt = self.trunk_weight_val
-        msg = (f"PC {pc}: {done} cycles done (alert every {every}).\n"
-               f"Trunk: {'?' if wt is None else round(float(wt))}/{self.trunk_capacity} kg"
-               + (f" ({ore_txt})" if ore_txt else ""))
-        logging.info(f"[NOTIFY] Cycle alert: {done} cycles (every {every})")
-        self.trigger_phone_alert(f"✅ {done} cycles done", msg, None)
+        msg = (f"Collected so far on this PC: {title}\n"
+               f"Trunk: {'?' if wt is None else round(float(wt))}/{self.trunk_capacity} kg")
+        logging.info(f"[NOTIFY] Count alert: {title}")
+        self.trigger_phone_alert(title, msg, None)
 
     FARM_WATCHDOG_SECS = 20 * 60  # a round normally takes 3-5 min (slowest seen ~15 min)
 
@@ -5928,7 +5994,8 @@ class UnifiedApp:
         mins = int((now - self._wd_t) // 60)
         step = self.farm_status_text
         logging.warning(f"[FARM] Watchdog: no round finished for {mins} min. Stopping farm. Last step: {step}")
-        self.trigger_phone_alert(
+        if bool(self.notify_on_error_var.get()):
+          self.trigger_phone_alert(
             "⚠️ Farm stuck - stopped",
             f"No farm round finished for {mins} min, so the farm was stopped.\nLast step: {step}\n"
             f"Completed cycles: {self.batches_completed}",
@@ -6380,14 +6447,16 @@ class UnifiedApp:
                 if len(crashes) > 5:
                     self.farm_status_text = "❌ Farm crashed repeatedly - stopped"
                     try:
-                        self.trigger_phone_alert("Farm stopped", f"Farm crashed {len(crashes)} times in 10 min and was stopped. Last error: {e}")
+                        if bool(self.notify_on_error_var.get()):
+                            self.trigger_phone_alert("⚠️ Farm stopped", f"Farm crashed {len(crashes)} times in 10 min and was stopped. Last error: {e}")
                     except Exception:
                         pass
                     self.farm_enabled = False
                     return
                 self.farm_status_text = "⚠️ Farm error - restarting..."
                 try:
-                    self.trigger_phone_alert("Farm error", f"Farm loop crashed ({e}). Restarting automatically.")
+                    if bool(self.notify_on_error_var.get()):
+                        self.trigger_phone_alert("⚠️ Farm error", f"Farm loop crashed ({e}). Restarting automatically.\nLast step: {self.farm_status_text}")
                 except Exception:
                     pass
                 time.sleep(3.0)
@@ -6538,7 +6607,7 @@ class UnifiedApp:
                         snap = grab_fullscreen()
                         self.trigger_phone_alert(
                             "⚠️ FiveM Auto Farm Stopped / Stuck!",
-                            f"Cannot farm ore anymore!\nReason: {reason}\nFailed attempts: {self.consecutive_failures}\nCompleted cycles: {self.batches_completed}",
+                            f"Cannot farm ore anymore!\nReason: {reason}\nStuck at: {self.farm_status_text}\nFailed attempts: {self.consecutive_failures}\nCompleted cycles: {self.batches_completed}",
                             snap,
                         )
 
@@ -7294,7 +7363,7 @@ class UnifiedApp:
                     if bool(self.notify_on_full_var.get()):
                         self.trigger_phone_alert(
                             f"✅ FiveM Trunk FULL ({self.trunk_capacity}/{self.trunk_capacity} kg)!",
-                            f"Farming complete! Trunk is full.\nCycles: {self.batches_completed} | Copper: {self.copper_count} | Gold: {self.gold_count} | Iron: {self.iron_count}",
+                            f"Farming complete! Trunk is full.\nCycles: {self.batches_completed} | Copper: {self.copper_count} | Gold: {self.gold_count} | Iron: {self.iron_count} | Diamond: {self.diamond_count}",
                             grab_fullscreen(),
                         )
                     continue
