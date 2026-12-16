@@ -215,6 +215,7 @@ input[type=text],input[type=number],input[type=password]{width:100%;font:inherit
 <div class="row"><div class="l">When trunk is full</div><button class="sw" data-t="notify_full"></button></div>
 <div class="row"><div class="l">When processing done</div><button class="sw" data-t="notify_done"></button></div>
 <div class="row"><div class="l">Add screenshot</div><button class="sw" data-t="notify_shot"></button></div>
+<div class="row"><div class="l">🔁 Alert every N cycles<small id="everyTxt">Off</small></div><button id="everyBtn" style="min-width:96px" onclick="everyAsk()">Set</button></div>
 <div style="margin-top:8px"><input type="text" id="target" placeholder="Discord webhook URL or ntfy topic"></div>
 <div class="grid" style="margin-top:8px">
 <button onclick="act('notify_target',$('target').value)">💾 Save</button>
@@ -332,6 +333,8 @@ function draw(s){
  const sb=$("safeBtn");sb.textContent=s.safe?"🟢 Safe bot ON — tap to turn off":"🔴 Safe bot OFF — tap to turn on";sb.className="big "+(s.safe?"go":"no");
  txt("hist",s.safeHist&&s.safeHist.length?s.safeHist.join("\n"):"—");
  if(!editing)$("target").value=s.notifyTarget||"";
+ if(s.notifyEvery===undefined){txt("everyTxt","Update the bot on this PC to use this");$("everyBtn").disabled=true}
+ else{$("everyBtn").disabled=false;txt("everyTxt",s.notifyEvery?"Alert after every "+s.notifyEvery+" finished cycles":"Off (0)");txt("everyBtn",s.notifyEvery?s.notifyEvery+" cycles":"Off")}
  const wb=$("winBtn");wb.textContent=s.hidden?"👀 Show app":"🙈 Hide app";
  drawShops(s.shops||[]);
  txt("keys","PC keys: Farm "+s.keys.farm+" · Ether "+s.keys.ether+" · Show/Hide"+s.keys.window+". (Change keys on the PC.)");
@@ -422,6 +425,7 @@ async function act(a,v){
 }
 function farmBtn(){if(S.running){if(confirm("Stop farming?"))act("farm",false)}else act("farm",true)}
 function pctAsk(a,q,cur){const v=prompt(q,cur);if(v&&+v>=1&&+v<=99)act(a,+v)}
+function everyAsk(){const v=prompt("Send an alert after every how many finished cycles?\n0 = off",S.notifyEvery||0);if(v!==null&&v.trim()!==""&&+v>=0&&+v<=999)act("notify_every",Math.floor(+v))}
 function trunkAsk(){const v=prompt("Trunk size (kg)",S.cap);if(v&&+v>0)act("trunk",+v)}
 async function shot(){
  const i=$("shot"),b=$("shotBtn");i.style.display="block";b.textContent="⏳ Loading...";

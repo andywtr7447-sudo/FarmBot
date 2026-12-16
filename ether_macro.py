@@ -5133,6 +5133,7 @@ class UnifiedApp:
             "safeGuess": self.safe_last_typed_guess or "",
             "safeBadge": badge, "safeTimer": timer, "safeHist": hist,
             "notifyTarget": self.notify_target_var.get(),
+            "notifyEvery": self._notify_every_from(self.cfg.get("notify_every_cycles", 0)),
             "monitor": int(self.monitor_var.get()),
             "keys": {
                 "farm": vk_to_name(self.farm_toggle_vk), "ether": vk_to_name(self.ether_toggle_vk),
@@ -5202,6 +5203,11 @@ class UnifiedApp:
         if a == "safe_reset":
             self.reset_safe_state()
             return "Safe reset"
+        if a == "notify_every":
+            self.notify_every_var.set(str(self._notify_every_from(v)))
+            self._on_settings_change()
+            n = self._notify_every_from(self.cfg.get("notify_every_cycles", 0))
+            return f"Alert every {n} cycles" if n else "Cycle alerts off"
         if a == "notify_target":
             self.notify_target_var.set(str(v).strip())
             self._on_settings_change()
