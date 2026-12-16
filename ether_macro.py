@@ -2441,6 +2441,15 @@ def clean_username(raw: object) -> str:
     return re.sub(r"[^a-z0-9._-]", "", str(raw or "").strip().lower())[:24]
 
 
+def clean_pc_name(raw: object) -> str:
+    """PC name used as this PC's folder in the shared account (a-z 0-9 _ -)."""
+    return re.sub(r"[^a-z0-9_-]", "", str(raw or "").strip().lower().replace(" ", "-"))[:24]
+
+
+def default_pc_name() -> str:
+    return clean_pc_name(os.environ.get("COMPUTERNAME", "")) or "pc1"
+
+
 def load_cloud_settings() -> dict:
     """remote/cloud.json: {apiKey, databaseURL, pageUrl}. Empty dict while it is still the placeholder."""
     try:
@@ -2479,6 +2488,7 @@ class CloudLink:
         self.refresh_token = ""
         self.uid = ""
         self.exp = 0.0
+        self.prefix = ""  # "bots/<pc>/": several PCs can share one account, each in its own folder
 
     @staticmethod
     def _request(method: str, url: str, data: object = None, form: bool = False, timeout: float = 15.0) -> object:
@@ -2561,7 +2571,7 @@ class CloudLink:
         if time.time() > self.exp - 300:
             self.refresh()
         for attempt in (0, 1):
-            url = f"{self.db_url}/users/{self.uid}/{path}.json?auth={self.id_token}{query}"
+            url = f"{self.db_url}/users/{self.uid}/{self.prefix}{path}.json?auth={self.id_token}{query}"
             try:
                 return self._request(method, url, body)
             except CloudHTTPError as e:
@@ -2735,6 +2745,9 @@ class UnifiedApp:
         self.cloud_enabled_var = tk.BooleanVar(value=self.cloud_enabled)
         self.cloud_user_var = tk.StringVar(value=self.cloud_user)
         self.cloud_pass_var = tk.StringVar(value=self.cloud_pass)
+        # Same account on several PCs: each PC has its own name and shows up on the phone as its own bot
+        self.cloud_pc: str = clean_pc_name(self.cfg.get("cloud_pc", "")) or default_pc_name()
+        self.cloud_pc_var = tk.StringVar(value=self.cloud_pc)
         self.cloud_status_text: str = "Off"
         self.cloud_status_ok: bool = False
         self.cloud_wake = threading.Event()
@@ -4503,6 +4516,9 @@ class UnifiedApp:
         self.cloud_user = clean_username(self.cloud_user_var.get())
         self.cloud_pass = self.cloud_pass_var.get()
         self.cloud_user_var.set(self.cloud_user)
+        self.cloud_pc = clean_pc_name(self.cloud_pc_var.get()) or default_pc_name()
+        self.cloud_pc_var.set(self.cloud_pc)
+        self.cfg["cloud_pc"] = self.cloud_pc
         self.cfg["cloud_enabled"] = self.cloud_enabled
         self.cfg["cloud_user"] = self.cloud_user
         self.cfg["cloud_pass"] = self.cloud_pass
@@ -4548,6 +4564,20 @@ class UnifiedApp:
             row, text="💾 Connect", font=("Segoe UI", 8, "bold"), bg="#3F3F46", fg="#FAFAFA",
             activebackground="#52525B", activeforeground="#FFFFFF", relief="flat", cursor="hand2",
             padx=12, pady=4, command=self._on_cloud_apply,
+        ).pack(side="left")
+
+        pc_row = tk.Frame(card, bg=bg)
+        pc_row.pack(fill="x", pady=(6, 0))
+        tk.Label(pc_row, text="PC name", font=("Segoe UI", 8, "bold"), fg="#A1A1AA", bg=bg).pack(side="left")
+        pc_ent = tk.Entry(
+            pc_row, textvariable=self.cloud_pc_var, width=14, font=("Segoe UI", 9),
+            bg="#18181B", fg="#FAFAFA", insertbackground="#FFFFFF", relief="flat",
+        )
+        pc_ent.pack(side="left", padx=(4, 10), ipady=4)
+        pc_ent.bind("<Return>", self._on_cloud_apply)
+        tk.Label(
+            pc_row, text="Same login on many PCs: give each PC its own name (a-z, 0-9)",
+            font=("Segoe UI", 8), fg="#71717A", bg=bg,
         ).pack(side="left")
 
         self.cloud_lbl = tk.Label(
@@ -4660,7 +4690,8 @@ class UnifiedApp:
                 nap(2.0)
                 continue
 
-            key = (settings["apiKey"], settings["databaseURL"], user, pw)
+            pc = self.cloud_pc or default_pc_name()
+            key = (settings["apiKey"], settings["databaseURL"], user, pw, pc)
             if link is None or key != link_key:
                 if key == bad_key:
                     nap(5.0)
@@ -4668,12 +4699,13 @@ class UnifiedApp:
                 try:
                     new = CloudLink(settings["apiKey"], settings["databaseURL"])
                     new.sign_in(user, pw)
+                    new.prefix = f"bots/{pc}/"
                     new.db("DELETE", "reply")
                     new.db("DELETE", "cmd")
                     link, link_key = new, key
                     last_push, last_watch_val, last_watch_change, push_now = 0.0, None, 0.0, True
-                    logging.info(f"[CLOUD] Signed in as {user}")
-                    self._cloud_set_status(f"✅ Connected as {user}. Log in with the same details on your phone.", True)
+                    logging.info(f"[CLOUD] Signed in as {user}, PC name {pc}")
+                    self._cloud_set_status(f"✅ Connected as {user} (this PC: {pc}). Log in with the same details on your phone.", True)
                 except CloudAuthError as e:
                     link = None
                     bad_key = key
@@ -4712,7 +4744,7 @@ class UnifiedApp:
                     push_status(link)
                     last_push = time.time()
                 if not self.cloud_status_ok:
-                    self._cloud_set_status(f"✅ Connected as {user}. Log in with the same details on your phone.", True)
+                    self._cloud_set_status(f"✅ Connected as {user} (this PC: {pc}). Log in with the same details on your phone.", True)
                 nap(0.7 if watching else 3.0)
             except CloudAuthError as e:
                 link = None
@@ -5830,12 +5862,38 @@ class UnifiedApp:
                 activebackground="#22C55E",
             )
 
+    FARM_WATCHDOG_SECS = 20 * 60  # a round normally takes 3-5 min (slowest seen ~15 min)
+
+    def _farm_watchdog(self) -> None:
+        """Whatever step the farm hangs in: if no round finishes for 20 min while farming,
+        stop the farm and send a phone alert with the last screen the bot saw."""
+        now = time.time()
+        key = (self.farm_enabled, self.farm_paused, self.batches_completed)
+        if key != getattr(self, "_wd_key", None):
+            self._wd_key = key
+            self._wd_t = now
+            return
+        if not self.farm_enabled or self.farm_paused or now - self._wd_t < self.FARM_WATCHDOG_SECS:
+            return
+        mins = int((now - self._wd_t) // 60)
+        step = self.farm_status_text
+        logging.warning(f"[FARM] Watchdog: no round finished for {mins} min. Stopping farm. Last step: {step}")
+        self.trigger_phone_alert(
+            "⚠️ Farm stuck - stopped",
+            f"No farm round finished for {mins} min, so the farm was stopped.\nLast step: {step}\n"
+            f"Completed cycles: {self.batches_completed}",
+            _DEBUG_LAST_FRAME[0],
+        )
+        self.toggle_farm()  # farm is on, so this turns it off
+        self.farm_status_text = f"Stopped by watchdog: no round finished for {mins} min"
+
     def _schedule_ui_refresh(self) -> None:
         if not self.running:
             return
 
         self._drain_ui_queue()
         self._update_tray_tooltip()
+        self._farm_watchdog()
         # DXGI follows the automations: any on -> DXGI on, all off -> DXGI off.
         want_dxgi = bool(self.ether_enabled or self.farm_enabled or self.safe_enabled
                          or self.auto_precursor_var.get())
@@ -6794,6 +6852,13 @@ class UnifiedApp:
                             self.farm_status_text = "Inventory full toast detected! Opening trunk..."
                             break
                         is_box_open = vision.is_mining_box_visible(f)
+
+                        # After x40 the box normally closes in ~130 s (seen up to ~690 s). If it never does,
+                        # don't wait forever: go on to the trunk / gold step anyway.
+                        if saw_x40 and x40_seen_t and time.perf_counter() - x40_seen_t > 900.0:
+                            logging.warning("[FARM] Mining box still showing 900s after x40. Going on anyway.")
+                            self.farm_status_text = "Box did not close 15 min after x40. Going on anyway..."
+                            break
 
                         if is_box_open:
                             if not saw_box_open:
