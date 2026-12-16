@@ -233,6 +233,7 @@ input[type=text],input[type=number],input[type=password]{width:100%;font:inherit
 <div class="row"><div class="l">Monitor</div>
 <div style="display:flex;gap:6px"><button style="min-width:52px" data-mon="1" onclick="act('monitor',1)">1</button><button style="min-width:52px" data-mon="2" onclick="act('monitor',2)">2</button></div></div>
 <div class="keys" id="keys"></div>
+<button class="no" id="rmPcBtn" style="width:100%;margin-top:10px;display:none" onclick="removePc()">🗑 Remove this PC from the list</button>
 <button style="width:100%;margin-top:10px" onclick="logout()">Log out</button>
 </div>
 </section>
@@ -366,7 +367,15 @@ function drawPcs(){
   '<button class="pc'+(b.k==PC?" sel":"")+'" onclick="pick(\''+b.k+'\')"><span class="dot'+(b.on?" ok":"")+'"></span>'+b.k+' '+(!b.on?"offline":b.run?(b.pause?"⏸":"🟢"):"⚪")+'</button>').join("");
  const e=$("pcs");if(e.innerHTML!==h)e.innerHTML=h;
  txt("title",PC?"Farm bot · "+PC:"Farm bot");
+ $("rmPcBtn").style.display=PC?"block":"none";$("rmPcBtn").textContent="🗑 Remove PC \""+PC+"\" from the list";
 }
+async function removePc(){
+ const k=PC;if(!k)return;
+ const b=BOTS.find(x=>x.k==k);
+ const warn=b&&b.on?"\n\n\""+k+"\" is ONLINE now: it will come back unless you switch off \"Phone from anywhere\" on that PC (or close the bot) first.":"";
+ if(!confirm("Remove PC \""+k+"\" from this list?"+warn))return;
+ try{await dbRaw("DELETE","bots/"+k);toast("Removed "+k);BOTS=BOTS.filter(x=>x.k!=k);PC="";lastList=0;await listBots();drawPcs();load(true)}
+ catch(e){toast("Could not remove: "+(e.message||e))}}
 function pick(k){
  if(k===PC)return;PC=k;try{localStorage.setItem("pc",k)}catch(e){}
  lastTs=null;lastChange=0;lastWatch=0;

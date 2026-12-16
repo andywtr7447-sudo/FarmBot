@@ -1712,6 +1712,8 @@ def send_phone_notification(
             with urllib.request.urlopen(req, timeout=10) as resp:
                 return True, f"Discord alert sent (HTTP {resp.status})"
 
+        if target.lower().startswith("ntfy.sh/"):
+            target = target[len("ntfy.sh/"):]  # "ntfy.sh/topic" typed without https://
         url = target if (target.startswith("http://") or target.startswith("https://")) else f"https://ntfy.sh/{target}"
         if "ntfy.sh/" in url or not target.startswith("http"):
             ascii_title = title.encode("ascii", "ignore").decode("ascii").strip() or "FiveM Farm Alert"
