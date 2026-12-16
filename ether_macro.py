@@ -2719,7 +2719,7 @@ class UnifiedApp:
         self.consecutive_failures: int = 0
 
         # --- Discord Remote Control State ---
-        self.discord_bot_enabled_var = tk.BooleanVar(value=bool(self.cfg.get("discord_bot_enabled", False)))
+        self.discord_bot_enabled_var = tk.BooleanVar(value=False)  # Discord control removed from the UI
         self.discord_token_var = tk.StringVar(value=str(self.cfg.get("discord_bot_token", "")))
         self.discord_channel_var = tk.StringVar(value=str(self.cfg.get("discord_channel_id", "")))
         self.discord_owner_var = tk.StringVar(value=str(self.cfg.get("discord_owner_id", "")))
@@ -2734,7 +2734,7 @@ class UnifiedApp:
             pass
         self._ore_lock = threading.Lock()
         self.discord_bot_status = "Off" if not self.discord_bot_enabled_var.get() else "Starting..."
-        self.web_panel_enabled_var = tk.BooleanVar(value=bool(self.cfg.get("web_panel_enabled", True)))
+        self.web_panel_enabled_var = tk.BooleanVar(value=False)  # same-WiFi phone panel removed (use the Netlify page)
         self.web_panel_port: int = int(self.cfg.get("web_panel_port", 8765))
         if not str(self.cfg.get("web_pin", "")).strip():
             import secrets
@@ -3917,8 +3917,6 @@ class UnifiedApp:
 
         # Quick Setup Guide Card
         self._build_cloud_card()
-        self._build_web_panel_card()
-        self._build_discord_card()
 
         guide_frame = tk.Frame(self.notify_tab, bg="#09090B", padx=12, pady=10, highlightthickness=1, highlightbackground="#27272A")
         guide_frame.pack(fill="both", expand=True, padx=12, pady=5)
@@ -4814,7 +4812,6 @@ class UnifiedApp:
             "tray": (self.tray_enabled_var, self._on_tray_settings_change),
             "start_hidden": (self.start_hidden_var, self._on_tray_settings_change),
             "close_to_tray": (self.close_to_tray_var, self._on_tray_settings_change),
-            "discord": (self.discord_bot_enabled_var, self._on_discord_save),
         }
 
     # -----------------------------------------------------------------------

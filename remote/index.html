@@ -92,6 +92,14 @@ input[type=text],input[type=number],input[type=password]{width:100%;font:inherit
 
 <!-- FARM -->
 <section class="page act" id="p-farm">
+<div class="card" id="allCard" style="display:none"><h3 id="allTitle">All PCs together</h3>
+<div class="stats" style="margin-top:0">
+<div><b id="aCyc">0</b><span>Cycles</span></div>
+<div><b id="aCu">0</b><span>Copper</span></div>
+<div><b id="aAu">0</b><span>Gold</span></div>
+<div><b id="aFe">0</b><span>Iron</span></div>
+<div><b id="aDia">0</b><span>Diamond</span></div>
+</div><div class="sub" id="allSub" style="margin-top:8px"></div></div>
 <div class="card">
 <div class="state" id="state">...</div><div class="sub" id="step"></div>
 <div class="kg" id="kg">? <small>/ ? kg</small></div><div class="bar"><div id="fill"></div></div>
@@ -222,9 +230,6 @@ input[type=text],input[type=number],input[type=password]{width:100%;font:inherit
 <button onclick="act('test_alert')">🔔 Test</button>
 </div>
 </div>
-<div class="card"><h3>Discord control</h3>
-<div class="row"><div class="l">Listen for !commands</div><button class="sw" data-t="discord"></button></div>
-</div>
 <div class="card"><h3>App</h3>
 <div class="row"><div class="l">Tray icon</div><button class="sw" data-t="tray"></button></div>
 <div class="row"><div class="l">Start hidden</div><button class="sw" data-t="start_hidden"></button></div>
@@ -304,7 +309,7 @@ async function doAuth(){
  }catch(e){err.textContent=e.message||"Cannot reach the server."}
  finally{$("authBtn").disabled=false}
 }
-function logout(){try{localStorage.removeItem("fb")}catch(e){}TOK=RT=UID="";BOTS=[];lastList=0;$("pcs").innerHTML="";USER="";lastTs=null;needLogin()}
+function logout(){try{localStorage.removeItem("fb")}catch(e){}TOK=RT=UID="";BOTS=[];lastList=0;$("pcs").innerHTML="";$("allCard").style.display="none";USER="";lastTs=null;needLogin()}
 function txt(id,v){const e=$(id);if(e.textContent!==String(v))e.textContent=v}
 function draw(s){
  if(!s||s.error)return;S=s;
@@ -358,13 +363,23 @@ async function listBots(){
   let st=null,ts=null;
   try{ts=await dbRaw("GET","bots/"+k+"/status/ts");const j=await dbRaw("GET","bots/"+k+"/status/j");if(j)st=JSON.parse(j)}catch(e){}
   // PC pushes every 60 s when nobody watches it, every 2 s when you do
-  list.push({k:k,on:ts!==null&&now-ts<150000,run:!!(st&&st.running),pause:!!(st&&st.paused),fivem:!!(st&&st.fivem)});
+  list.push({k:k,on:ts!==null&&now-ts<150000,run:!!(st&&st.running),pause:!!(st&&st.paused),fivem:!!(st&&st.fivem),st:st});
  }
  BOTS=list;
  if(list.length&&!list.some(b=>b.k==PC))pick(list[0].k);
  else if(!list.length&&PC)pick("");  // no PC uses the new layout yet: old single-PC data
- drawPcs();
+ drawPcs();drawTotals();
 }
+function drawTotals(){
+ // Sum of every PC's session counts (offline PCs count with their last known numbers)
+ const c=$("allCard");if(BOTS.length<2){c.style.display="none";return}
+ const sum=f=>BOTS.reduce((a,b)=>a+(b.st&&+b.st[f]||0),0);
+ txt("aCyc",sum("cycles"));txt("aCu",sum("copper"));txt("aAu",sum("gold"));txt("aFe",sum("iron"));txt("aDia",sum("diamond"));
+ const tot=sum("copper")+sum("gold")+sum("iron")+sum("diamond");
+ txt("allTitle","All "+BOTS.length+" PCs together · "+tot+" ores");
+ const off=BOTS.filter(b=>!b.on).map(b=>b.k);
+ txt("allSub","Since each bot started (or was reset)."+(off.length?" Offline, last known numbers: "+off.join(", "):""));
+ c.style.display="block"}
 function drawPcs(){
  const h=!BOTS.length?"":BOTS.map(b=>
   '<button class="pc'+(b.k==PC?" sel":"")+'" onclick="pick(\''+b.k+'\')"><span class="dot'+(b.on?" ok":"")+'"></span>'+b.k+' '+(!b.on?"offline":b.run?(b.pause?"⏸":"🟢"):"⚪")+'</button>').join("");
