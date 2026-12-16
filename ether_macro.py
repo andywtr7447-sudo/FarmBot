@@ -2405,6 +2405,7 @@ DEFAULT_CONFIG = {
     "notify_on_full": True,
     "notify_on_process_done": True,
     "notify_screenshot": True,
+    "notify_every_cycles": 0,
     "safe_enabled": False,
     "safe_toggle_vk": VK_F7,
     "safe_type_vk": VK_F8,
@@ -2714,6 +2715,7 @@ class UnifiedApp:
         self.notify_on_full_var = tk.BooleanVar(value=bool(self.cfg.get("notify_on_full", True)))
         self.notify_on_process_done_var = tk.BooleanVar(value=bool(self.cfg.get("notify_on_process_done", True)))
         self.notify_screenshot_var = tk.BooleanVar(value=bool(self.cfg.get("notify_screenshot", True)))
+        self.notify_every_var = tk.StringVar(value=str(self._notify_every_from(self.cfg.get("notify_every_cycles", 0))))
         self.consecutive_failures: int = 0
 
         # --- Discord Remote Control State ---
@@ -3872,6 +3874,20 @@ class UnifiedApp:
             command=self._on_settings_change,
         )
         self.chk_notify_full.pack(anchor="w", pady=1)
+
+        every_row = tk.Frame(trig_frame, bg="#27272A")
+        every_row.pack(anchor="w", pady=1)
+        tk.Label(every_row, text="🔁 แจ้งเตือนทุก ๆ", font=("Segoe UI", 8), fg="#38BDF8", bg="#27272A").pack(side="left")
+        every_ent = tk.Entry(
+            every_row, textvariable=self.notify_every_var, width=4, font=("Segoe UI", 9), justify="center",
+            bg="#18181B", fg="#FAFAFA", insertbackground="#FFFFFF", relief="flat",
+        )
+        every_ent.pack(side="left", padx=4, ipady=2)
+        every_ent.bind("<Return>", self._on_settings_change)
+        every_ent.bind("<FocusOut>", self._on_settings_change)
+        tk.Label(
+            every_row, text="รอบที่ฟาร์มเสร็จ (0 = ปิด)", font=("Segoe UI", 8), fg="#38BDF8", bg="#27272A",
+        ).pack(side="left")
 
         tk.Checkbutton(
             trig_frame,
@@ -5676,6 +5692,8 @@ class UnifiedApp:
         self.cfg["notify_on_full"] = bool(self.notify_on_full_var.get())
         self.cfg["notify_on_process_done"] = bool(self.notify_on_process_done_var.get())
         self.cfg["notify_screenshot"] = bool(self.notify_screenshot_var.get())
+        self.cfg["notify_every_cycles"] = self._notify_every_from(self.notify_every_var.get())
+        self.notify_every_var.set(str(self.cfg["notify_every_cycles"]))
         self.cfg["safe_enabled"] = self.safe_enabled
         self.cfg["safe_toggle_vk"] = self.safe_toggle_vk
         self.cfg["safe_type_vk"] = self.safe_type_vk
@@ -5864,6 +5882,33 @@ class UnifiedApp:
                 activebackground="#22C55E",
             )
 
+    @staticmethod
+    def _notify_every_from(raw: object) -> int:
+        try:
+            return max(0, min(999, int(str(raw).strip() or 0)))
+        except (TypeError, ValueError):
+            return 0
+
+    def _cycle_notify(self) -> None:
+        """Phone alert every N finished farm cycles (N from the Phone Alert tab, 0 = off)."""
+        done = self.batches_completed
+        last = getattr(self, "_cn_last", None)
+        self._cn_last = done
+        if last is None or done <= last or not self.farm_enabled:
+            return  # first look, no new cycle, or counts were reset
+        every = self._notify_every_from(self.cfg.get("notify_every_cycles", 0))
+        if every <= 0 or done // every == last // every:
+            return
+        pc = getattr(self, "cloud_pc", "") or default_pc_name()
+        ore = getattr(self, "trunk_ore", {}) or {}
+        ore_txt = ", ".join(f"{k} {v}" for k, v in ore.items() if v)
+        wt = self.trunk_weight_val
+        msg = (f"PC {pc}: {done} cycles done (alert every {every}).\n"
+               f"Trunk: {'?' if wt is None else round(float(wt))}/{self.trunk_capacity} kg"
+               + (f" ({ore_txt})" if ore_txt else ""))
+        logging.info(f"[NOTIFY] Cycle alert: {done} cycles (every {every})")
+        self.trigger_phone_alert(f"✅ {done} cycles done", msg, None)
+
     FARM_WATCHDOG_SECS = 20 * 60  # a round normally takes 3-5 min (slowest seen ~15 min)
 
     def _farm_watchdog(self) -> None:
@@ -5896,6 +5941,7 @@ class UnifiedApp:
         self._drain_ui_queue()
         self._update_tray_tooltip()
         self._farm_watchdog()
+        self._cycle_notify()
         # DXGI follows the automations: any on -> DXGI on, all off -> DXGI off.
         want_dxgi = bool(self.ether_enabled or self.farm_enabled or self.safe_enabled
                          or self.auto_precursor_var.get())
