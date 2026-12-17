@@ -1512,8 +1512,14 @@ class FarmVision:
         1. Red/Pink: '(X) <item> เต็มแล้ว ไม่สามารถทำงานได้'
         2. Yellow/Amber: '(!) เกินจำนวนที่ถือได้'
         """
-        x1, y1, x2, y2 = self.scale_roi(10, 825, 380, 915)
-        roi = frame[y1:y2, x1:x2]
+        # The toast sits higher or lower depending on the HUD layout: check both spots.
+        for box in ((10, 825, 380, 915), (10, 950, 380, 1012)):
+            x1, y1, x2, y2 = self.scale_roi(*box)
+            if self._toast_in_roi(frame[y1:y2, x1:x2]):
+                return True
+        return False
+
+    def _toast_in_roi(self, roi: np.ndarray) -> bool:
         if roi.size == 0:
             return False
 
@@ -7333,6 +7339,23 @@ class UnifiedApp:
                             break
                         sleep_safe(0.05)
 
+                if inv_full_detected and not diamond_mode and sum(round_ore.values()) == 0:
+                    self._full_nostore = getattr(self, "_full_nostore", 0) + 1
+                    logging.warning(f"[FARM] 'Full, can't work' toast but nothing stored ({self._full_nostore}x)")
+                    if self._full_nostore >= 2:
+                        self._full_nostore = 0
+                        self.farm_enabled = False
+                        self.farm_status_text = "Stopped: ore full ('เต็มแล้ว ไม่สามารถทำงานได้') and nothing could be stored"
+                        logging.warning("[FARM] Stopping: inventory full and trunk store failed twice")
+                        if bool(self.notify_on_error_var.get()):
+                            self.trigger_phone_alert(
+                                "⚠️ Ore full - can't mine",
+                                "Game says: 'เต็มแล้ว ไม่สามารถทำงานได้' (full, can't work).\nThe bot tried to store it in the trunk twice but nothing moved.\nFarm stopped. Empty/sell the ore, then press F9.",
+                                grab_fullscreen(),
+                            )
+                        continue
+                else:
+                    self._full_nostore = 0
                 self.batches_completed += 1
                 self.consecutive_failures = 0
                 last_error_alert_time = 0.0
