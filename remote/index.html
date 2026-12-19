@@ -141,6 +141,7 @@ input[type=text],input[type=number],input[type=password]{width:100%;font:inherit
 <button id="eatAtBtn" onclick="pctAsk('eat_at','Eat when food is at or below (%)',S.eatAt)">🍔 Eat at ≤?%</button>
 <button id="stressAtBtn" onclick="pctAsk('stress_at','De-stress when stress is at or above (%)',S.stressAt)">🧘 Fix at ≥?%</button>
 </div>
+<div class="row"><div class="l">🍱 Refill from trunk<small id="itemsTxt">ปิ่นโต ? · ชานมไข่มุก ?</small></div><button id="refillBtn" style="min-width:96px" onclick="refillAsk()">≤ ?</button></div>
 <div class="row"><div class="l">🪟 Background mode<small>Alt-Tab to FiveM at x40, then back</small></div><button class="sw" data-t="alttab"></button></div>
 <div class="row"><div class="l">🔊 Beep sounds</div><button class="sw" data-t="beep"></button></div>
 <div class="sub" id="vital"></div>
@@ -333,6 +334,8 @@ function draw(s){
  document.querySelectorAll("[data-t]").forEach(b=>b.classList.toggle("on",!!s.t[b.dataset.t]));
  document.querySelectorAll("[data-mon]").forEach(b=>b.classList.toggle("sel",+b.dataset.mon==s.monitor));
  txt("foodTxt","Food "+(s.food??"?")+"%");txt("stressTxt","Stress "+(s.stressPct??"?")+"%");txt("vital",s.vital||"");txt("eatAtBtn","🍔 Eat at ≤"+(s.eatAt??"?")+"%");txt("stressAtBtn","🧘 Fix at ≥"+(s.stressAt??"?")+"%");
+ {const it=s.items||{},rb=$("refillBtn");if(rb){rb.disabled=s.refillAt==null;txt("refillBtn",s.refillAt==null?"Update bot":"≤ "+s.refillAt+" left");
+  txt("itemsTxt",s.refillAt==null?"Update the bot on this PC to use this":"In bag: ปิ่นโต "+(it.food??"?")+" · ชานมไข่มุก "+(it.stress??"?"))}}
  txt("etherState",s.ether?(s.etherVisible?"🎯 Minigame seen":"🟢 ON — listening"):"⚪ OFF");
  txt("etherSub","PC key: "+s.keys.ether);
  const eb=$("etherBtn");eb.textContent=s.ether?"Turn OFF":"Turn ON";eb.className="big "+(s.ether?"no":"go");
@@ -450,6 +453,8 @@ function pctAsk(a,q,cur){const v=prompt(q,cur);if(v&&+v>=1&&+v<=99)act(a,+v)}
 function everyAsk(k){const cur=k=="cycles"?S.notifyEvery:(S.notifyOre||{})[k];
  const v=prompt("Alert every how many "+(k=="cycles"?"finished cycles":k)+"?\n0 = off",cur||0);
  if(v!==null&&v.trim()!==""&&+v>=0&&+v<=999)act("notify_every",{k:k,n:Math.floor(+v)})}
+function refillAsk(){const v=prompt("Refill ปิ่นโต / ชานมไข่มุก from the trunk when this many or less are left in the bag (0-9)",S.refillAt??1);
+ if(v!==null&&v.trim()!==""&&+v>=0&&+v<=9)act("refill_at",Math.floor(+v))}
 function trunkAsk(){const v=prompt("Trunk size (kg)",S.cap);if(v&&+v>0)act("trunk",+v)}
 async function shot(){
  const i=$("shot"),b=$("shotBtn");i.style.display="block";b.textContent="⏳ Loading...";

@@ -1230,6 +1230,22 @@ class FarmVision:
                 img = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
             self.templates[name] = img
 
+        # Optional: food / stress item pictures and the game's digit shapes (for "4/10" counts).
+        for name in ("item_food", "item_stress"):
+            p = template_dir / f"{name}.png"
+            img = cv2.imread(str(p), cv2.IMREAD_COLOR) if p.exists() else None
+            if img is not None:
+                if abs(self.sx - 1.0) > 1e-3 or abs(self.sy - 1.0) > 1e-3:
+                    img = cv2.resize(img, (max(4, int(round(img.shape[1] * self.sx))),
+                                           max(4, int(round(img.shape[0] * self.sy)))), interpolation=cv2.INTER_AREA)
+                self.templates[name] = img
+        self.digits = None
+        try:
+            d = np.load(str(template_dir / "digits.npz"))
+            self.digits = (list(d["labels"]), d["canvas"], d["width"])
+        except Exception:
+            pass
+
     def scale_pt(self, x: int, y: int) -> Tuple[int, int]:
         return self.x_offset + int(round(x * self.sx)), int(round(y * self.sy))
 
@@ -1288,6 +1304,55 @@ class FarmVision:
         dists = {k: float(np.linalg.norm(ab - ref)) for k, ref in self._ore_ab.items()}
         best = min(dists, key=dists.get)
         return best, dists[best]
+
+    # ---- Food / stress items in the trunk (left) and bag (right) panels ----
+    BAG_ROI = (950, 190, 1770, 850)
+    TRUNK_ROI = (170, 230, 950, 870)
+
+    def find_vital_item(self, frame: np.ndarray, kind: str, side) -> Optional[MatchResult]:
+        """kind 'food' / 'stress', side 'bag' / 'trunk' or an ROI tuple. Returns the item's slot or None."""
+        name = f"item_{kind}"
+        if name not in self.templates:
+            return None
+        roi = side if isinstance(side, tuple) else (self.BAG_ROI if side == "bag" else self.TRUNK_ROI)
+        m = self.match(frame, name, roi, threshold=0.85)
+        return m if m.found else None
+
+    def read_slot_count(self, frame: np.ndarray, cx: int, cy: int) -> Optional[int]:
+        """Reads the white number at the top-right of an item slot ('4/10' -> 4, '3' -> 3).
+        Matches the game's own digit shapes; None if unreadable."""
+        if self.digits is None:
+            return None
+        labels, canv, widths = self.digits
+        x1, y1, x2, y2 = cx - int(round(54 * self.sx)), cy - int(round(54 * self.sy)), cx + int(round(58 * self.sx)), cy - int(round(26 * self.sy))
+        c = frame[max(0, y1):y2, max(0, x1):x2]
+        if c.size == 0:
+            return None
+        if abs(self.sx - 1.0) > 1e-3 or abs(self.sy - 1.0) > 1e-3:  # digit shapes are 1080p pixels
+            c = cv2.resize(c, (int(round(c.shape[1] / self.sx)), int(round(c.shape[0] / self.sy))), interpolation=cv2.INTER_AREA)
+        g = c.min(axis=2).astype(np.float32)
+        b = ((g > 110) & ((c.max(axis=2).astype(np.float32) - g) < 80)).astype(np.uint8)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(b, 8)
+        parts = []
+        for i in range(1, n):
+            x, y, w, h, a = st[i]
+            if 8 <= h <= 13 and a >= 8:
+                gl = np.clip((g[y:y + h, x:x + w] - 60) / 150, 0, 1) * (lab[y:y + h, x:x + w] == i)
+                cv_ = np.zeros((14, 12), np.float32)
+                cv_[:min(h, 14), :min(w, 12)] = gl[:14, :12]
+                best, best_lab = 9.0, "?"
+                for k in range(len(labels)):
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            d = float(np.abs(cv_ - np.roll(np.roll(canv[k], dy, 0), dx, 1)).mean()) + 0.02 * abs(w - int(widths[k]))
+                            if d < best:
+                                best, best_lab = d, labels[k]
+                if best > 0.12:
+                    return None  # something that is not a digit
+                parts.append((x, best_lab))
+        txt = "".join(t for _, t in sorted(parts))
+        mm = re.fullmatch(r"(\d{1,4})(?:/\d{1,4})?", txt)
+        return int(mm.group(1)) if mm else None
 
     def read_trunk_weight_text(self, frame: np.ndarray) -> Optional[Tuple[int, int]]:
         """OCR the 'น้ำหนัก X/Y kg' text under the trunk panel. Returns (X, Y) or None."""
@@ -2704,10 +2769,18 @@ class UnifiedApp:
         self.vital_stress_thresh = max(1, min(99, int(self.cfg.get("stress_at_pct", 75)))) / 100.0
         self.eat_pct_var = tk.StringVar(value=str(round(self.vital_eat_thresh * 100)))
         self.stress_pct_var = tk.StringVar(value=str(round(self.vital_stress_thresh * 100)))
+        self.vital_refill_at = max(0, min(9, int(self.cfg.get("vital_refill_at", 1))))
+        self.refill_at_var = tk.StringVar(value=str(self.vital_refill_at))
         self.vital_eat_vk = VK_6
         self.vital_stress_vk = VK_7
         self.last_eat_time = 0.0
         self.last_stress_time = 0.0
+        # Food (key 6 = ปิ่นโต) / stress (key 7 = ชานมไข่มุก) items in the bag. Count is read from the
+        # inventory whenever it is open and lowered by 1 per press in between. None = not known yet.
+        self.vital_count: Dict[str, Optional[int]] = {"food": None, "stress": None}
+        self.vital_fail: Dict[str, int] = {"food": 0, "stress": 0}  # presses that changed nothing
+        self.vital_no_spare: Dict[str, bool] = {"food": False, "stress": False}
+        self.vital_alert_t: Dict[str, float] = {"food": 0.0, "stress": 0.0}
         self.live_food_ratio: Optional[float] = None
         self.live_stress_ratio: Optional[float] = None
         self.vital_action_text = "Monitoring active"
@@ -3100,6 +3173,18 @@ class UnifiedApp:
 
         self.chk_eat, self.live_food_lbl = _vital_row(self.auto_eat_var, "#38BDF8", self.eat_pct_var, "eat at ≤")
         self.chk_stress, self.live_stress_lbl = _vital_row(self.auto_stress_var, "#C084FC", self.stress_pct_var, "fix at ≥")
+        rf_row = tk.Frame(vit_body, bg=card_bg)
+        rf_row.pack(fill="x", pady=(4, 1))
+        tk.Label(rf_row, text="🍱 Refill ปิ่นโต / ชานมไข่มุก from trunk when ≤", font=("Segoe UI", 9),
+                 fg="#E4E4E7", bg=card_bg).pack(side="left")
+        rf_ent = tk.Entry(
+            rf_row, textvariable=self.refill_at_var, width=3, justify="center", font=("Segoe UI", 9, "bold"),
+            bg="#18181B", fg="#FFFFFF", insertbackground="#FFFFFF", relief="flat",
+        )
+        rf_ent.pack(side="left", padx=4, ipady=2)
+        tk.Label(rf_row, text="left in bag", font=("Segoe UI", 9), fg="#A1A1AA", bg=card_bg).pack(side="left")
+        rf_ent.bind("<Return>", lambda _e: self.set_refill_at(self.refill_at_var.get()))
+        rf_ent.bind("<FocusOut>", lambda _e: self.set_refill_at(self.refill_at_var.get()))
         self.vital_action_lbl = tk.Label(
             vit_body, text=self.vital_action_text, font=("Segoe UI", 8),
             fg="#71717A", bg=card_bg, wraplength=440, justify="left",
@@ -5170,6 +5255,8 @@ class UnifiedApp:
             "food": pct(self.live_food_ratio), "stressPct": pct(self.live_stress_ratio),
             "vital": str(self.vital_action_text),
             "eatAt": round(self.vital_eat_thresh * 100), "stressAt": round(self.vital_stress_thresh * 100),
+            "refillAt": self.vital_refill_at,
+            "items": {k: self.vital_count.get(k) for k in ("food", "stress")},
             "fivem": bool(getattr(self, "fivem_detected", False)),
             "hidden": bool(self.window_hidden),
             "t": {k: bool(v.get()) for k, (v, _) in self._web_toggles().items()},
@@ -5254,6 +5341,8 @@ class UnifiedApp:
         if a == "safe_reset":
             self.reset_safe_state()
             return "Safe reset"
+        if a == "refill_at":
+            return self.set_refill_at(v)
         if a == "notify_every":
             k = str(v.get("k", "")) if isinstance(v, dict) else "cycles"
             n = self._notify_every_from(v.get("n", 0) if isinstance(v, dict) else v)
@@ -5709,6 +5798,21 @@ class UnifiedApp:
         self._refresh_toggle_effects()
         return "  ·  ".join(msg) or "Nothing changed"
 
+    def set_refill_at(self, n: object) -> str:
+        """Refill food/stress from the trunk when <= n are left in the bag (0-9). Tk thread only."""
+        try:
+            v = max(0, min(9, int(float(str(n).strip()))))
+        except ValueError:
+            self.refill_at_var.set(str(self.vital_refill_at))
+            return "Not a number"
+        self.vital_refill_at = v
+        self.refill_at_var.set(str(v))
+        if self.cfg.get("vital_refill_at") != v:
+            self.cfg["vital_refill_at"] = v
+            save_config(self.cfg)
+            logging.info(f"[ITEMS] Refill when <= {v} left")
+        return f"Refill when {v} or less left"
+
     def _on_vital_pct_entry(self, _e: object = None) -> None:
         try:
             self.set_vital_pct(self.eat_pct_var.get(), self.stress_pct_var.get())
@@ -5959,6 +6063,61 @@ class UnifiedApp:
         if k == "cycles":
             return int(self.batches_completed)
         return int(getattr(self, f"{k}_count", 0) or 0)
+
+    # ---- Food / stress item counts and refill ----
+    VITAL_ITEM_NAMES = {"food": "ปิ่นโต (food, key 6)", "stress": "ชานมไข่มุก (stress, key 7)"}
+
+    def _vital_on(self, k: str) -> bool:
+        return bool((self.auto_eat_var if k == "food" else self.auto_stress_var).get())
+
+    def _vital_set_count(self, k: str, n: Optional[int]) -> None:
+        if n is None:
+            return
+        if n > 0:
+            self.vital_fail[k] = 0
+        if self.vital_count.get(k) != n:
+            logging.info(f"[ITEMS] {self.VITAL_ITEM_NAMES[k]} in bag: {n}")
+        self.vital_count[k] = n
+
+    def _vital_read_counts(self, vision: "FarmVision", frame: np.ndarray, roi) -> None:
+        """Reads both item counts from an open inventory (only items that are seen)."""
+        for k in ("food", "stress"):
+            m = vision.find_vital_item(frame, k, roi)
+            if m is not None:
+                self._vital_set_count(k, vision.read_slot_count(frame, m.center_x, m.center_y))
+
+    def _vital_try_press(self, k: str) -> bool:
+        """Call right before pressing 6/7. False = don't press (item is out)."""
+        if self.vital_count.get(k) == 0:
+            return False
+        self.vital_fail[k] += 1
+        if self.vital_fail[k] >= 3:  # pressed twice already and the ring did not change
+            logging.warning(f"[ITEMS] {self.VITAL_ITEM_NAMES[k]}: pressing did nothing twice -> treating as run out")
+            self.vital_count[k] = 0
+            return False
+        if self.vital_count.get(k) is not None:
+            self.vital_count[k] = max(0, int(self.vital_count[k]) - 1)
+        return True
+
+    def _vital_ok(self, k: str) -> None:
+        """The ring is fine again: the last press worked."""
+        self.vital_fail[k] = 0
+
+    def _vital_need_refill(self) -> bool:
+        return any(self._vital_on(k) and self.vital_count.get(k) is not None and self.vital_count[k] <= self.vital_refill_at
+                   and not self.vital_no_spare[k] for k in ("food", "stress"))
+
+    def _vital_alert_none(self, k: str) -> None:
+        logging.warning(f"[ITEMS] No spare {self.VITAL_ITEM_NAMES[k]} in the trunk")
+        now = time.time()
+        if bool(self.notify_on_error_var.get()) and now - self.vital_alert_t[k] > 1800:
+            self.vital_alert_t[k] = now
+            left = self.vital_count.get(k)
+            self.trigger_phone_alert(
+                f"🍱 No spare {'food' if k == 'food' else 'stress item'} in trunk",
+                f"{self.VITAL_ITEM_NAMES[k]}: {left if left is not None else '?'} left in the bag and none in the trunk.\n"
+                "The bot keeps farming. Put more in the trunk.",
+            )
 
     def _cycle_notify(self) -> None:
         """Phone alert each time cycles / an ore count passes a multiple of N (0 = off)."""
@@ -6720,6 +6879,10 @@ class UnifiedApp:
                         break
                     sleep_safe(0.4)
                 logging.info(f"[DIAMOND] Inventory: diamond={'yes' if has_dia else 'no'}, gold={'yes' if gold else 'no'}")
+                try:
+                    self._vital_read_counts(vision, f, (500, 160, 1420, 900))  # bag grid + slots 6/7
+                except Exception:
+                    logging.exception("[ITEMS] count read failed")
                 if gold is None:
                     gm = vision.match(f, "ore_gold", INV_ITEMS_ROI, threshold=0.0)
                     logging.warning(f"[DIAMOND] Gold not found (best gold-shape {gm.confidence:.2f} at {gm.center_x},{gm.center_y}); saved debug_no_gold.png")
@@ -7077,7 +7240,9 @@ class UnifiedApp:
                         record_failure("Could not destroy gold (T inventory / ทำลายไอเทม step)")
                         sleep_safe(1.5)
                         continue
-                    if not has_dia:
+                    if not has_dia and self._vital_need_refill():
+                        logging.info("[ITEMS] Food/stress low: opening trunk to refill")
+                    if not has_dia and not self._vital_need_refill():
                         self.batches_completed += 1
                         self.consecutive_failures = 0
                         last_error_alert_time = 0.0
@@ -7324,6 +7489,57 @@ class UnifiedApp:
                         stuck_count = 0
                         last_failed_sig = None
 
+                # 5b. Refill food / stress from the trunk (left) into the bag (right) when 1 or less is left
+                for vk_kind in ("food", "stress"):
+                    if not (self.farm_enabled and self._vital_on(vk_kind)):
+                        continue
+                    user32.SetCursorPos(neutral_x, neutral_y)
+                    sleep_safe(0.10)
+                    f = grab_fullscreen()
+                    bag_m = vision.find_vital_item(f, vk_kind, "bag")
+                    have = vision.read_slot_count(f, bag_m.center_x, bag_m.center_y) if bag_m else 0
+                    self._vital_set_count(vk_kind, have)
+                    left = self.vital_count.get(vk_kind)
+                    if left is None or left > self.vital_refill_at:
+                        continue
+                    tr_m = vision.find_vital_item(f, vk_kind, "trunk")
+                    if tr_m is None:
+                        self.vital_no_spare[vk_kind] = True
+                        self._vital_alert_none(vk_kind)
+                        continue
+                    self.vital_no_spare[vk_kind] = False
+                    if bag_m is not None:
+                        drop_x, drop_y = bag_m.center_x, bag_m.center_y  # stack onto the same item
+                    else:
+                        drop_x, drop_y = vision.scale_pt(1360, 500)
+                    logging.info(f"[ITEMS] Refill {self.VITAL_ITEM_NAMES[vk_kind]}: {left} in bag, dragging from trunk "
+                                 f"({tr_m.center_x}, {tr_m.center_y}) -> bag ({drop_x}, {drop_y})")
+                    self.farm_status_text = f"Refilling {'food' if vk_kind == 'food' else 'stress item'} from trunk..."
+                    mouse_drag(tr_m.center_x, tr_m.center_y, drop_x, drop_y,
+                               steps=10, duration=0.15, settle=0.05, release_wait=0.05)
+                    modal = wait_for_tpl("modal_header", (700, 310, 1200, 480), timeout=3.0, thresh=0.68)
+                    if not modal:
+                        logging.warning(f"[ITEMS] Quantity box did not appear for {vk_kind} refill")
+                        continue
+                    f_modal = grab_fullscreen()
+                    max_btn = vision.match(f_modal, "modal_max_btn", (970, 530, 1170, 670), threshold=0.68)
+                    mx = max_btn.center_x if max_btn.found else modal.center_x + int(round(205 * vision.sx))
+                    my = max_btn.center_y if max_btn.found else modal.center_y + int(round(211 * vision.sy))
+                    mouse_click(mx, my, hold_ms=35.0)
+                    sleep_safe(0.12)
+                    mouse_click(modal.center_x + int(round(156 * vision.sx)), modal.center_y + int(round(276 * vision.sy)), hold_ms=35.0)
+                    user32.SetCursorPos(neutral_x, neutral_y)
+                    sleep_safe(0.8)
+                    f2 = grab_fullscreen()
+                    bag2 = vision.find_vital_item(f2, vk_kind, "bag")
+                    now_have = vision.read_slot_count(f2, bag2.center_x, bag2.center_y) if bag2 else None
+                    logging.info(f"[ITEMS] After refill: {self.VITAL_ITEM_NAMES[vk_kind]} in bag = {now_have}")
+                    if now_have is not None:
+                        self._vital_set_count(vk_kind, now_have)
+                    else:
+                        self.vital_count[vk_kind] = None  # read again next time
+                    self.vital_fail[vk_kind] = 0
+
                 # Close trunk UI with ESC
                 self.farm_status_text = "Closing trunk UI..."
                 for esc_i in range(4):
@@ -7370,13 +7586,13 @@ class UnifiedApp:
                     f_ratio, s_ratio = vision.read_vitals(v_frame)
                     now_v = time.perf_counter()
                     if bool(self.auto_stress_var.get()) and s_ratio is not None and s_ratio >= self.vital_stress_thresh:
-                        if (now_v - self.last_stress_time) >= self.vital_cooldown_s:
+                        if (now_v - self.last_stress_time) >= self.vital_cooldown_s and self._vital_try_press("stress"):
                             press_key_scancode(self.vital_stress_vk, hold_ms=80.0)
                             self.last_stress_time = now_v
                             logging.info(f"[VITALS] Post-deposit stress check: {s_ratio*100:.0f}% >= {self.vital_stress_thresh*100:.0f}%. Pressed '7'.")
                             sleep_safe(0.3)
                     if bool(self.auto_eat_var.get()) and f_ratio is not None and f_ratio <= self.vital_eat_thresh:
-                        if (now_v - self.last_eat_time) >= self.vital_cooldown_s:
+                        if (now_v - self.last_eat_time) >= self.vital_cooldown_s and self._vital_try_press("food"):
                             press_key_scancode(self.vital_eat_vk, hold_ms=80.0)
                             self.last_eat_time = now_v
                             logging.info(f"[VITALS] Post-deposit hunger check: {f_ratio*100:.0f}% <= {self.vital_eat_thresh*100:.0f}%. Pressed '6'.")
@@ -7531,10 +7747,16 @@ class UnifiedApp:
 
                 # 1. Stress check: Purple reaches 3/4 (>= 75%) -> Auto press '7' once
                 if stress_on and stress_ratio is not None:
+                    if stress_ratio < self.vital_stress_thresh:
+                        self._vital_ok("stress")
                     if stress_ratio >= self.vital_stress_thresh:
                         if (now - self.last_stress_time) >= self.vital_cooldown_s:
-                            trigger_vital_key(self.vital_stress_vk, "Stress")
                             self.last_stress_time = now
+                            if not self._vital_try_press("stress"):
+                                self.vital_action_text = "Stress item ran out: waiting for refill"
+                                time.sleep(0.5)
+                                continue
+                            trigger_vital_key(self.vital_stress_vk, "Stress")
                             pct = int(round(stress_ratio * 100))
                             lim = round(self.vital_stress_thresh * 100)
                             self.vital_action_text = f"Stress {pct}% >= {lim}%: Pressed '7'!"
@@ -7542,10 +7764,16 @@ class UnifiedApp:
 
                 # 2. Food check: Blue drops below 1/4 (<= 25%) -> Auto press '6' once
                 if eat_on and food_ratio is not None:
+                    if food_ratio > self.vital_eat_thresh:
+                        self._vital_ok("food")
                     if food_ratio <= self.vital_eat_thresh:
                         if (now - self.last_eat_time) >= self.vital_cooldown_s:
-                            trigger_vital_key(self.vital_eat_vk, "Food")
                             self.last_eat_time = now
+                            if not self._vital_try_press("food"):
+                                self.vital_action_text = "Food ran out: waiting for refill"
+                                time.sleep(0.5)
+                                continue
+                            trigger_vital_key(self.vital_eat_vk, "Food")
                             pct = int(round(food_ratio * 100))
                             lim = round(self.vital_eat_thresh * 100)
                             self.vital_action_text = f"Food {pct}% <= {lim}%: Pressed '6'!"
