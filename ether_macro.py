@@ -6969,7 +6969,9 @@ class UnifiedApp:
                             break
 
                         f = grab_fullscreen()
-                        toast_ok = time.time() >= toast_ignore[0] and (
+                        # After x40 the "full" toast is expected (the bag just filled up): keep
+                        # waiting for the mining box to close instead of leaving early.
+                        toast_ok = (not saw_x40) and time.time() >= toast_ignore[0] and (
                             mode != "diamond" or time.perf_counter() - start_mine_t >= 90.0)
                         toast_streak = toast_streak + 1 if toast_ok and vision.is_inventory_full_toast_visible(f) else 0
                         if toast_streak >= 6:
