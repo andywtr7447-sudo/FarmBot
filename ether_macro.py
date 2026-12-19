@@ -2914,7 +2914,13 @@ class UnifiedApp:
         # Style ttk Notebook for modern dark tabs
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure("Dark.TNotebook", background="#18181B", borderwidth=0)
+        # No light outline: the clam theme draws the tab panel border with light/dark/border colors.
+        style.configure("Dark.TNotebook", background="#18181B", borderwidth=0,
+                        bordercolor="#18181B", lightcolor="#18181B", darkcolor="#18181B")
+        style.configure("Dark.Vertical.TScrollbar", background="#3F3F46", troughcolor="#18181B",
+                        bordercolor="#18181B", lightcolor="#3F3F46", darkcolor="#3F3F46",
+                        arrowcolor="#A1A1AA", gripcount=0)
+        style.map("Dark.Vertical.TScrollbar", background=[("active", "#52525B")])
         style.configure(
             "Dark.TNotebook.Tab",
             background="#27272A",
@@ -2922,6 +2928,7 @@ class UnifiedApp:
             padding=[10, 7],
             font=("Segoe UI", 9, "bold"),
             borderwidth=0,
+            bordercolor="#18181B", lightcolor="#27272A", darkcolor="#27272A", focuscolor="#27272A",
         )
         style.map(
             "Dark.TNotebook.Tab",
@@ -2936,6 +2943,7 @@ class UnifiedApp:
         self.farm_tab = self._scroll_tab(" ⛏ Ore Farm ")        # Tab 1: Auto Ore Farm
         self.ether_tab = self._scroll_tab(" 🎯 Ether ")          # Tab 2: Ether Minigame
         self.notify_tab = self._scroll_tab(" 🔔 Phone Alert ")   # Tab 3: Phone Alert
+        self.settings_tab = self._scroll_tab(" ⚙ Settings ")     # Tab 4: window / capture options
 
         self._build_farm_tab()
         self._build_ether_tab()
@@ -2951,7 +2959,7 @@ class UnifiedApp:
         bg = "#18181B"
         outer = tk.Frame(self.notebook, bg=bg)
         canvas = tk.Canvas(outer, bg=bg, highlightthickness=0, bd=0)
-        bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview, style="Dark.Vertical.TScrollbar")
         inner = tk.Frame(canvas, bg=bg)
         win = canvas.create_window((0, 0), window=inner, anchor="nw")
         canvas.configure(yscrollcommand=bar.set)
@@ -2981,9 +2989,9 @@ class UnifiedApp:
     # -----------------------------------------------------------------------
     # TAB 1: Auto Ore Farm UI
     # -----------------------------------------------------------------------
-    def _farm_card(self, title: str, pady: Tuple[int, int] = (0, 8)) -> tk.Frame:
+    def _farm_card(self, title: str, pady: Tuple[int, int] = (0, 8), parent: Optional[tk.Frame] = None) -> tk.Frame:
         """Rounded-look card with a small grey title. Returns the inner body frame."""
-        card = tk.Frame(self.farm_tab, bg="#232329", highlightthickness=1, highlightbackground="#303038")
+        card = tk.Frame(parent or self.farm_tab, bg="#232329", highlightthickness=1, highlightbackground="#303038")
         card.pack(fill="x", padx=12, pady=pady)
         if title:
             tk.Label(
@@ -3175,7 +3183,7 @@ class UnifiedApp:
         self.chk_stress, self.live_stress_lbl = _vital_row(self.auto_stress_var, "#C084FC", self.stress_pct_var, "fix at ≥")
         rf_row = tk.Frame(vit_body, bg=card_bg)
         rf_row.pack(fill="x", pady=(4, 1))
-        tk.Label(rf_row, text="🍱 Refill ปิ่นโต / ชานมไข่มุก from trunk when ≤", font=("Segoe UI", 9),
+        tk.Label(rf_row, text="🍱 Refill from trunk when ≤", font=("Segoe UI", 9),
                  fg="#E4E4E7", bg=card_bg).pack(side="left")
         rf_ent = tk.Entry(
             rf_row, textvariable=self.refill_at_var, width=3, justify="center", font=("Segoe UI", 9, "bold"),
@@ -5410,47 +5418,41 @@ class UnifiedApp:
     # System Tray & Hide Window
     # -----------------------------------------------------------------------
     def _build_tray_row(self, parent: tk.Frame) -> None:
-        row = tk.Frame(parent, bg="#18181B")
-        row.pack(fill="x", side="top", pady=(0, 3))
+        """Window options card (Settings tab)."""
+        cb = "#232329"
+        body = self._farm_card("Window", pady=(12, 8), parent=parent)
 
-        def _chk(text: str, var: tk.BooleanVar) -> None:
+        def _chk(text: str, var: tk.BooleanVar, cmd) -> None:
             tk.Checkbutton(
-                row, text=text, variable=var, bg="#18181B", fg="#A1A1AA", selectcolor="#09090B",
-                activebackground="#18181B", activeforeground="#FFFFFF", font=("Segoe UI", 8),
-                cursor="hand2", command=self._on_tray_settings_change,
-            ).pack(side="left")
+                body, text=text, variable=var, bg=cb, fg="#E4E4E7", selectcolor="#18181B",
+                activebackground=cb, activeforeground="#FFFFFF", font=("Segoe UI", 9),
+                cursor="hand2", command=cmd, anchor="w",
+            ).pack(fill="x")
 
-        _chk("Tray icon", self.tray_enabled_var)
-        _chk("Start hidden", self.start_hidden_var)
-        _chk("X hides", self.close_to_tray_var)
+        _chk("Tray icon", self.tray_enabled_var, self._on_tray_settings_change)
+        _chk("Start hidden", self.start_hidden_var, self._on_tray_settings_change)
+        _chk("X button hides the window (keeps running)", self.close_to_tray_var, self._on_tray_settings_change)
+        _chk("Always on top", self.topmost_var, self._on_topmost_change)
 
-        tk.Button(
-            row, text="Hide now", font=("Segoe UI", 8, "bold"), bg="#3F3F46", fg="#FAFAFA",
-            activebackground="#52525B", activeforeground="#FFFFFF", relief="flat", cursor="hand2",
-            padx=6, pady=0, command=self._hide_window,
-        ).pack(side="right")
-        self.tray_bind_btn = tk.Button(
-            row, text="Change", font=("Segoe UI", 8), bg="#3F3F46", fg="#FAFAFA",
-            activebackground="#52525B", activeforeground="#FFFFFF", relief="flat", cursor="hand2",
-            padx=6, pady=0, command=lambda: self.start_key_bind("tray"),
-        )
-        self.tray_bind_btn.pack(side="right", padx=(0, 6))
-        tk.Button(
-            row, text="Off", font=("Segoe UI", 8), bg="#3F3F46", fg="#FAFAFA",
-            activebackground="#52525B", activeforeground="#FFFFFF", relief="flat", cursor="hand2",
-            padx=6, pady=0, command=self._clear_window_hotkey,
-        ).pack(side="right", padx=(0, 4))
+        row = tk.Frame(body, bg=cb)
+        row.pack(fill="x", pady=(6, 0))
+        tk.Label(row, text="Show/Hide key:", font=("Segoe UI", 9), fg="#A1A1AA", bg=cb).pack(side="left")
         self.tray_key_lbl = tk.Label(
-            row, text=vk_to_name(self.tray_toggle_vk), font=("Segoe UI", 8, "bold"), fg="#38BDF8", bg="#18181B",
+            row, text=vk_to_name(self.tray_toggle_vk), font=("Segoe UI", 9, "bold"), fg="#38BDF8", bg=cb,
         )
-        self.tray_key_lbl.pack(side="right", padx=(0, 4))
-        tk.Label(row, text="Show/Hide key:", font=("Segoe UI", 8), fg="#A1A1AA", bg="#18181B").pack(side="right", padx=(0, 3))
+        self.tray_key_lbl.pack(side="left", padx=(4, 8))
+        btn = dict(font=("Segoe UI", 8), bg="#3F3F46", fg="#FAFAFA", activebackground="#52525B",
+                   activeforeground="#FFFFFF", relief="flat", cursor="hand2", padx=8, pady=1)
+        self.tray_bind_btn = tk.Button(row, text="Change", command=lambda: self.start_key_bind("tray"), **btn)
+        self.tray_bind_btn.pack(side="left", padx=(0, 4))
+        tk.Button(row, text="Off", command=self._clear_window_hotkey, **btn).pack(side="left")
+        tk.Button(row, text="Hide now", command=self._hide_window, **btn).pack(side="right")
 
         if not PYSTRAY_OK:
             tk.Label(
-                parent, text="Tray icon needs:  pip install pystray   (hide key still works without it)",
-                font=("Segoe UI", 8), fg="#FBBF24", bg="#18181B",
-            ).pack(fill="x", side="top", pady=(0, 2))
+                body, text="Tray icon needs:  pip install pystray   (hide key still works without it)",
+                font=("Segoe UI", 8), fg="#FBBF24", bg=cb,
+            ).pack(anchor="w", pady=(4, 0))
 
     def _clear_window_hotkey(self) -> None:
         self.tray_toggle_vk = 0
@@ -5578,91 +5580,42 @@ class UnifiedApp:
             pass
 
     def _build_global_footer(self) -> None:
-        footer_wrap = tk.Frame(self.root, bg="#18181B", padx=14, pady=4)
-        footer_wrap.pack(fill="x", side="bottom")
-        self._build_tray_row(footer_wrap)
-        footer = tk.Frame(footer_wrap, bg="#18181B")
-        footer.pack(fill="x", side="top")
+        # Options live in the Settings tab; the footer only keeps the update button.
+        self._build_tray_row(self.settings_tab)
+        cb = "#232329"
+        cap = self._farm_card("Screen capture", parent=self.settings_tab)
+        for text, var, tip in (
+            ("Live preview", self.preview_var, "Show what the bot sees (Ether tab)"),
+            ("16:10 bars", self.aspect_16_10_var, "Game set to 16:10 with black bars"),
+            ("DXGI fullscreen capture", self.dxgi_var, "Faster capture, works in fullscreen"),
+        ):
+            r = tk.Frame(cap, bg=cb)
+            r.pack(fill="x")
+            tk.Checkbutton(
+                r, text=text, variable=var, bg=cb, fg="#E4E4E7", selectcolor="#18181B",
+                activebackground=cb, activeforeground="#FFFFFF", font=("Segoe UI", 9),
+                cursor="hand2", command=self._on_settings_change,
+            ).pack(side="left")
+            tk.Label(r, text=tip, font=("Segoe UI", 8), fg="#71717A", bg=cb).pack(side="right")
 
-        tk.Checkbutton(
-            footer,
-            text="Live Preview",
-            variable=self.preview_var,
-            bg="#18181B",
-            fg="#A1A1AA",
-            selectcolor="#09090B",
-            activebackground="#18181B",
-            activeforeground="#FFFFFF",
-            font=("Segoe UI", 8),
-            command=self._on_settings_change,
-        ).pack(side="left")
+        adm = self._farm_card("Permissions", parent=self.settings_tab)
+        if is_admin():
+            tk.Label(adm, text="✔ Running as Admin", font=("Segoe UI", 9, "bold"), fg="#4ADE80", bg=cb).pack(anchor="w")
+        else:
+            tk.Button(
+                adm, text="🛡 Relaunch as Admin", font=("Segoe UI", 9), bg="#7C2D12", fg="#FFEDD5",
+                activebackground="#9A3412", activeforeground="#FFFFFF", relief="flat", cursor="hand2",
+                padx=8, pady=2, command=self._on_relaunch_admin,
+            ).pack(anchor="w")
 
-        tk.Checkbutton(
-            footer,
-            text="Always on Top",
-            variable=self.topmost_var,
-            bg="#18181B",
-            fg="#A1A1AA",
-            selectcolor="#09090B",
-            activebackground="#18181B",
-            activeforeground="#FFFFFF",
-            font=("Segoe UI", 8),
-            command=self._on_topmost_change,
-        ).pack(side="left", padx=8)
-
-        # Own row under the checkboxes so it never crowds them out on narrow windows.
-        upd_row = tk.Frame(footer_wrap, bg="#18181B")
-        upd_row.pack(fill="x", side="top", pady=(3, 0))
+        footer = tk.Frame(self.root, bg="#18181B", padx=14, pady=6)
+        footer.pack(fill="x", side="bottom")
         self.update_btn = tk.Button(
-            upd_row, text="Check for updates", command=self._check_updates_clicked,
+            footer, text="Check for updates", command=self._check_updates_clicked,
             bg="#27272A", fg="#E4E4E7", activebackground="#3F3F46", activeforeground="#FFFFFF",
             relief="flat", font=("Segoe UI", 8), padx=8, bd=0, cursor="hand2",
         )
         self.update_btn.pack(side="right")
-
-        tk.Checkbutton(
-            footer,
-            text="16:10 Bars",
-            variable=self.aspect_16_10_var,
-            bg="#18181B",
-            fg="#38BDF8",
-            selectcolor="#09090B",
-            activebackground="#18181B",
-            activeforeground="#FFFFFF",
-            font=("Segoe UI", 8),
-            command=self._on_settings_change,
-        ).pack(side="left", padx=4)
-
-        tk.Checkbutton(
-            footer,
-            text="DXGI Fullscreen",
-            variable=self.dxgi_var,
-            bg="#18181B",
-            fg="#4ADE80",
-            selectcolor="#09090B",
-            activebackground="#18181B",
-            activeforeground="#FFFFFF",
-            font=("Segoe UI", 8),
-            command=self._on_settings_change,
-        ).pack(side="left", padx=4)
-
-        if is_admin():
-            tk.Label(footer, text="✔ Admin Mode", font=("Segoe UI", 8, "bold"), fg="#4ADE80", bg="#18181B").pack(side="right")
-        else:
-            tk.Button(
-                footer,
-                text="🛡 Relaunch as Admin",
-                font=("Segoe UI", 8),
-                bg="#7C2D12",
-                fg="#FFEDD5",
-                activebackground="#9A3412",
-                activeforeground="#FFFFFF",
-                relief="flat",
-                cursor="hand2",
-                padx=8,
-                pady=2,
-                command=self._on_relaunch_admin,
-            ).pack(side="right")
 
     # -----------------------------------------------------------------------
     # Settings & UI Callbacks
@@ -5736,13 +5689,13 @@ class UnifiedApp:
         if hasattr(self, "chk_eat"):
             on = bool(self.auto_eat_var.get())
             self.chk_eat.configure(
-                text=f"Auto eat  (key 6 when food ≤ {round(self.vital_eat_thresh * 100)}%)" if on else "Auto eat  — OFF",
+                text="Auto eat · key 6" if on else "Auto eat · OFF",
                 fg="#38BDF8" if on else "#71717A",
             )
         if hasattr(self, "chk_stress"):
             on = bool(self.auto_stress_var.get())
             self.chk_stress.configure(
-                text=f"Auto de-stress  (key 7 when stress ≥ {round(self.vital_stress_thresh * 100)}%)" if on else "Auto de-stress  — OFF",
+                text="Auto de-stress · key 7" if on else "Auto de-stress · OFF",
                 fg="#C084FC" if on else "#71717A",
             )
         if hasattr(self, "chk_autoswitch"):
