@@ -1437,18 +1437,23 @@ class FarmVision:
         pink_roi = frame[py1:py2, px1:px2]
         if pink_roi.size > 0:
             pink_count = int(((pink_roi[:, :, 2] > 170) & (pink_roi[:, :, 0] > 155) & (pink_roi[:, :, 1] < 145)).sum())
-            if pink_count >= max(8, int(round(18 * self.sx * self.sy))):
-                return True
+            pink_ok = pink_count >= max(8, int(round(18 * self.sx * self.sy)))
+        else:
+            pink_ok = False
 
         # 2. Cyan cancel '[X]' button (1080p: x=1555..1655, y=515..585)
         cx1, cy1, cx2, cy2 = self.scale_roi(1555, 515, 1655, 585)
         cyan_roi = frame[cy1:cy2, cx1:cx2]
         if cyan_roi.size > 0:
             cyan_count = int(((cyan_roi[:, :, 0] > 160) & (cyan_roi[:, :, 1] > 130) & (cyan_roi[:, :, 2] < 140)).sum())
-            if cyan_count >= max(5, int(round(10 * self.sx * self.sy))):
-                return True
+            cyan_ok = cyan_count >= max(5, int(round(10 * self.sx * self.sy)))
+        else:
+            cyan_ok = False
 
-        # 3. Fallback template match
+        # One colour alone can be a sign/light in the world behind a closed box:
+        # need both colours together, or the box title itself.
+        if pink_ok and cyan_ok:
+            return True
         hdr = self.match(frame, "mining_header", (1530, 240, 1918, 530), threshold=0.70)
         return hdr.found
 
