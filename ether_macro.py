@@ -7364,8 +7364,12 @@ class UnifiedApp:
                     # Click Max ('^^') button
                     f_modal = grab_fullscreen()
                     max_btn = vision.match(f_modal, "modal_max_btn", (970, 530, 1170, 670), threshold=0.68)
-                    mx = max_btn.center_x if max_btn.found else modal.center_x + int(round(205 * vision.sx))
-                    my = max_btn.center_y if max_btn.found else modal.center_y + int(round(211 * vision.sy))
+                    ex, ey = modal.center_x + int(round(205 * vision.sx)), modal.center_y + int(round(211 * vision.sy))
+                    if max_btn.found and (abs(max_btn.center_x - ex) > 20 * vision.sx or abs(max_btn.center_y - ey) > 20 * vision.sy):
+                        logging.info(f"[FARM] MAX match at ({max_btn.center_x}, {max_btn.center_y}) is not where MAX sits; using ({ex}, {ey})")
+                        max_btn.found = False
+                    mx = max_btn.center_x if max_btn.found else ex
+                    my = max_btn.center_y if max_btn.found else ey
 
                     logging.info(
                         f"[FARM] Clicking MAX ('^^') at ({mx}, {my}) "
@@ -7481,8 +7485,12 @@ class UnifiedApp:
                         continue
                     f_modal = grab_fullscreen()
                     max_btn = vision.match(f_modal, "modal_max_btn", (970, 530, 1170, 670), threshold=0.68)
-                    mx = max_btn.center_x if max_btn.found else modal.center_x + int(round(205 * vision.sx))
-                    my = max_btn.center_y if max_btn.found else modal.center_y + int(round(211 * vision.sy))
+                    ex, ey = modal.center_x + int(round(205 * vision.sx)), modal.center_y + int(round(211 * vision.sy))
+                    if max_btn.found and (abs(max_btn.center_x - ex) > 20 * vision.sx or abs(max_btn.center_y - ey) > 20 * vision.sy):
+                        logging.info(f"[FARM] MAX match at ({max_btn.center_x}, {max_btn.center_y}) is not where MAX sits; using ({ex}, {ey})")
+                        max_btn.found = False
+                    mx = max_btn.center_x if max_btn.found else ex
+                    my = max_btn.center_y if max_btn.found else ey
                     mouse_click(mx, my, hold_ms=35.0)
                     sleep_safe(0.12)
                     mouse_click(modal.center_x + int(round(156 * vision.sx)), modal.center_y + int(round(276 * vision.sy)), hold_ms=35.0)
