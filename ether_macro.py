@@ -5299,6 +5299,17 @@ class UnifiedApp:
                 continue
             if float(np.mean((patch[:, :, 1] < 90) & (patch[:, :, 2] > 200))) < 0.04:
                 continue
+            # Ready badge has a glowing GOLD ring around the coin; while the timer runs (blue ring,
+            # "เหรียญถัดไปใน 03:15") there is none -> do not press E.
+            ya, yb = max(0, int(y - r * 1.5)), min(hsv.shape[0], int(y + r * 1.5))
+            xa, xb = max(0, int(x - r * 1.5)), min(hsv.shape[1], int(x + r * 1.5))
+            sub = hsv[ya:yb, xa:xb]
+            yy, xx = np.mgrid[ya:yb, xa:xb]
+            d = np.hypot(xx - x, yy - y)
+            ring = (d > r * 1.05) & (d < r * 1.5)
+            gold = ring & (sub[:, :, 0] > 12) & (sub[:, :, 0] < 35) & (sub[:, :, 1] > 150) & (sub[:, :, 2] > 180)
+            if ring.sum() == 0 or gold.sum() / ring.sum() < 0.12:
+                continue
             if fill > best[0]:
                 best = (float(fill), int(x), int(y), int(r))
         return best
