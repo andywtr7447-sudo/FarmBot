@@ -5277,8 +5277,8 @@ class UnifiedApp:
 
     @staticmethod
     def find_xmas_coin(frame_bgr: np.ndarray) -> Tuple[float, int, int, int]:
-        """Ready Christmas Coin badge: round saturated-gold blob (~33 px radius at 1080p,
-        same size at any distance) with a white snowflake. Returns (fill, x, y, r); fill 0 = none."""
+        """Ready Christmas Coin badge: round saturated-gold blob (10-48 px radius at 1080p,
+        size changes with distance) with a white snowflake. Returns (fill, x, y, r); fill 0 = none."""
         k = frame_bgr.shape[0] / 1080.0
         hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
         m = cv2.inRange(hsv, (12, 170, 200), (30, 255, 255))
@@ -5288,7 +5288,7 @@ class UnifiedApp:
         for c in cs:
             area = cv2.contourArea(c)
             (x, y), r = cv2.minEnclosingCircle(c)
-            if not (24 * k <= r <= 44 * k) or area < 1500 * k * k:
+            if not (10 * k <= r <= 48 * k) or area < 250 * k * k:
                 continue
             fill = area / (np.pi * r * r)
             if fill < 0.6:
@@ -5307,12 +5307,37 @@ class UnifiedApp:
             yy, xx = np.mgrid[ya:yb, xa:xb]
             d = np.hypot(xx - x, yy - y)
             ring = (d > r * 1.05) & (d < r * 1.5)
-            gold = ring & (sub[:, :, 0] > 12) & (sub[:, :, 0] < 35) & (sub[:, :, 1] > 150) & (sub[:, :, 2] > 180)
+            gold = ring & (sub[:, :, 0] >= 14) & (sub[:, :, 0] <= 33) & (sub[:, :, 1] > 55) & (sub[:, :, 2] > 70)
             if ring.sum() == 0 or gold.sum() / ring.sum() < 0.12:
                 continue
             if fill > best[0]:
                 best = (float(fill), int(x), int(y), int(r))
         return best
+
+    _xmas_text_tpl = None
+
+    @classmethod
+    def find_xmas_prompt(cls, frame_bgr: np.ndarray) -> float:
+        """The "E  รับ Christmas Coin" prompt (only shown when close enough to collect).
+        Needs the magenta E box AND the white text; returns the text match score (0 = none)."""
+        if cls._xmas_text_tpl is None:
+            cls._xmas_text_tpl = cv2.imread(str(TEMPLATES_DIR / "prompt_xmas_text.png"), cv2.IMREAD_GRAYSCALE)
+        tpl = cls._xmas_text_tpl
+        if tpl is None:
+            return 1.0  # template missing: do not block pressing
+        k = frame_bgr.shape[0] / 1080.0
+        roi = frame_bgr[int(760 * k):int(1060 * k), int(560 * k):int(1360 * k)]
+        if k != 1.0:
+            roi = cv2.resize(roi, None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_AREA)
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        box = cv2.inRange(hsv, (135, 90, 150), (170, 255, 255))
+        if int(np.count_nonzero(box)) < 500:
+            return 0.0
+        white = ((hsv[:, :, 1] < 80) & (hsv[:, :, 2] > 215)).astype(np.uint8) * 255
+        if roi.shape[0] < tpl.shape[0] or roi.shape[1] < tpl.shape[1]:
+            return 0.0
+        score = float(cv2.matchTemplate(white, tpl, cv2.TM_CCOEFF_NORMED).max())
+        return score if score >= 0.5 else 0.0
 
     def _xmas_worker(self) -> None:
         mss_cls = getattr(mss, "MSS", mss.mss)
@@ -5341,7 +5366,8 @@ class UnifiedApp:
                         frame = np.asarray(sct.grab(mon))[:, :, :3]
                     frame = np.ascontiguousarray(frame)
                     fill, x, y, r = self.find_xmas_coin(frame)
-                    seen = seen + 1 if fill >= 0.6 else 0
+                    near = fill >= 0.6 and self.find_xmas_prompt(frame) > 0
+                    seen = seen + 1 if near else 0
                     if seen >= 2:
                         press_key_scancode(VK_E, hold_ms=100.0)
                         last_press = time.time()
@@ -5350,7 +5376,9 @@ class UnifiedApp:
                         self.xmas_status = f"Pressed E (#{self.xmas_presses})"
                         logging.info(f"[XMAS] Coin ready (fill={fill:.2f}) at ({x},{y}) r={r}, pressed E (#{self.xmas_presses})")
                     else:
-                        self.xmas_status = "Coin seen..." if seen else "Looking for the coin..."
+                        self.xmas_status = ("Coin seen..." if seen else
+                                            ("Coin ready: walk closer (E prompt not showing)" if fill >= 0.6
+                                             else "Looking for the coin..."))
                 except Exception as e:
                     logging.warning(f"[XMAS] error: {e}")
                     time.sleep(2)
