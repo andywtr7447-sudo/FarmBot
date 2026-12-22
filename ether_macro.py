@@ -5331,13 +5331,20 @@ class UnifiedApp:
             roi = cv2.resize(roi, None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         box = cv2.inRange(hsv, (135, 90, 150), (170, 255, 255))
-        if int(np.count_nonzero(box)) < 500:
-            return 0.0
-        white = ((hsv[:, :, 1] < 80) & (hsv[:, :, 2] > 215)).astype(np.uint8) * 255
-        if roi.shape[0] < tpl.shape[0] or roi.shape[1] < tpl.shape[1]:
-            return 0.0
-        score = float(cv2.matchTemplate(white, tpl, cv2.TM_CCOEFF_NORMED).max())
-        return score if score >= 0.5 else 0.0
+        n, _, st, _ = cv2.connectedComponentsWithStats(box)
+        best = 0.0
+        for i in range(1, n):
+            x, y, w, h, a = (int(v) for v in st[i])
+            if not (26 <= w <= 40 and 22 <= h <= 34 and a > 500):
+                continue
+            # Read the text ONLY inside the dark pill next to the E box, so a bright
+            # snowy background cannot disturb it.
+            c = hsv[y + 3:y + h - 3, max(0, x + w + 2 - 6):x + w + 2 + 140 + 6]
+            wm = ((c[:, :, 1] < 80) & (c[:, :, 2] > 215)).astype(np.uint8) * 255
+            if wm.shape[0] < tpl.shape[0] or wm.shape[1] < tpl.shape[1]:
+                continue
+            best = max(best, float(cv2.matchTemplate(wm, tpl, cv2.TM_CCOEFF_NORMED).max()))
+        return best if best >= 0.5 else 0.0
 
     def _xmas_worker(self) -> None:
         mss_cls = getattr(mss, "MSS", mss.mss)
@@ -6206,10 +6213,17 @@ class UnifiedApp:
         """Call right before pressing 6/7. False = don't press (item is out)."""
         if self.vital_count.get(k) == 0:
             return False
+        # Pressed twice and the ring did not change: maybe a menu was open or an animation was
+        # playing. Don't guess "run out" (only a 0 read from the bag means that): wait 60 s, try again.
+        wait_until = self.__dict__.setdefault("_vital_wait_until", {})
+        now = time.time()
+        if now < wait_until.get(k, 0.0):
+            return False
         self.vital_fail[k] += 1
-        if self.vital_fail[k] >= 3:  # pressed twice already and the ring did not change
-            logging.warning(f"[ITEMS] {self.VITAL_ITEM_NAMES[k]}: pressing did nothing twice -> treating as run out")
-            self.vital_count[k] = 0
+        if self.vital_fail[k] >= 3:
+            logging.warning(f"[ITEMS] {self.VITAL_ITEM_NAMES[k]}: pressing did nothing twice -> waiting 60 s, then trying again")
+            wait_until[k] = now + 60.0
+            self.vital_fail[k] = 0
             return False
         if self.vital_count.get(k) is not None:
             self.vital_count[k] = max(0, int(self.vital_count[k]) - 1)
