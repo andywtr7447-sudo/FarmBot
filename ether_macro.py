@@ -1320,7 +1320,15 @@ class FarmVision:
 
     def read_slot_count(self, frame: np.ndarray, cx: int, cy: int) -> Optional[int]:
         """Reads the white number at the top-right of an item slot ('4/10' -> 4, '3' -> 3).
-        Matches the game's own digit shapes; None if unreadable."""
+        Matches the game's own digit shapes; None if unreadable. A second, brighter cut-off
+        splits digits that glow into each other (ReShade)."""
+        for cut in (110, 140):
+            n = self._read_slot_count_at(frame, cx, cy, cut)
+            if n is not None:
+                return n
+        return None
+
+    def _read_slot_count_at(self, frame: np.ndarray, cx: int, cy: int, cut: int) -> Optional[int]:
         if self.digits is None:
             return None
         labels, canv, widths = self.digits
@@ -1331,7 +1339,7 @@ class FarmVision:
         if abs(self.sx - 1.0) > 1e-3 or abs(self.sy - 1.0) > 1e-3:  # digit shapes are 1080p pixels
             c = cv2.resize(c, (int(round(c.shape[1] / self.sx)), int(round(c.shape[0] / self.sy))), interpolation=cv2.INTER_AREA)
         g = c.min(axis=2).astype(np.float32)
-        b = ((g > 110) & ((c.max(axis=2).astype(np.float32) - g) < 80)).astype(np.uint8)
+        b = ((g > cut) & ((c.max(axis=2).astype(np.float32) - g) < 80)).astype(np.uint8)
         n, lab, st, _ = cv2.connectedComponentsWithStats(b, 8)
         parts = []
         for i in range(1, n):
@@ -1663,7 +1671,7 @@ class FarmVision:
                 Y, X = np.mgrid[min_y:max_y, min_x:max_x]
                 D = np.sqrt((X - cx)**2 + (Y - cy)**2)
                 ring = (D >= r_in) & (D <= r_out)
-                col_b = cv2.inRange(sub_hsv, (90, 60, 50), (115, 255, 255))
+                col_b = cv2.inRange(sub_hsv, (85, 40, 140), (110, 255, 255)) | cv2.inRange(sub_hsv, (85, 120, 50), (110, 255, 255))  # bright or strong cyan, not the grey track (ReShade tints it blue)
                 dx = X - cx
                 dy = Y - cy
                 ang_deg = (np.degrees(np.arctan2(-dx, dy)) + 360) % 360
@@ -1697,7 +1705,7 @@ class FarmVision:
                 Y, X = np.mgrid[min_y:max_y, min_x:max_x]
                 D = np.sqrt((X - cx)**2 + (Y - cy)**2)
                 ring = (D >= r_in) & (D <= r_out)
-                col_p = cv2.inRange(sub_hsv, (115, 50, 50), (145, 255, 255))
+                col_p = cv2.inRange(sub_hsv, (108, 40, 140), (145, 255, 255)) | cv2.inRange(sub_hsv, (108, 120, 50), (145, 255, 255))  # bright or strong purple, not the grey track
                 dx = X - cx
                 dy = Y - cy
                 ang_deg = (np.degrees(np.arctan2(-dx, dy)) + 360) % 360
