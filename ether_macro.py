@@ -1309,6 +1309,7 @@ class FarmVision:
         for k, ref in self.ORE_AB_RESHADE:
             dists[k] = min(dists[k], float(np.linalg.norm(ab - np.array(ref, dtype=np.float32))))
         best = min(dists, key=dists.get)
+        self.last_ore_dists = dists
         return best, dists[best]
 
     # ---- Food / stress items in the trunk (left) and bag (right) panels ----
@@ -6962,6 +6963,24 @@ class UnifiedApp:
                     # (slot light/shade can push its color toward iron).
                     if (lbl == want and dist <= 25.0) or (tpl == "ore_diamond" and mv >= 0.95):
                         return MatchResult(True, float(mv), int(cx), int(cy))
+                    # Diamond mode only: ReShade can tint gold toward copper for a moment. Accept it as
+                    # gold only if the gold shape clearly beats the copper shape here AND the colour is
+                    # still close to gold, so real copper is never destroyed.
+                    if tpl == "ore_gold" and lbl == "copper" and mv >= 0.90:
+                        dd = getattr(vision, "last_ore_dists", {})
+                        g_d, c_d = dd.get("gold", 999.0), dd.get("copper", 999.0)
+                        ct = vision.templates.get("ore_copper")
+                        c_mv = 1.0
+                        if ct is not None:
+                            pad = 6
+                            ax1, ay1 = max(0, cx - tw // 2 - pad), max(0, cy - th // 2 - pad)
+                            sub = frame[ay1:cy + th // 2 + pad, ax1:cx + tw // 2 + pad]
+                            if sub.shape[0] >= ct.shape[0] and sub.shape[1] >= ct.shape[1]:
+                                c_mv = float(cv2.matchTemplate(sub, ct, cv2.TM_CCOEFF_NORMED).max())
+                        if c_mv <= mv - 0.03 and g_d <= c_d + 12.0 and g_d <= 25.0:
+                            logging.info(f"[DIAMOND] ore_gold at ({cx}, {cy}) conf={mv:.2f} looks copper by color, but gold shape {mv:.2f} > copper {c_mv:.2f} and gold color dist {g_d:.1f} (copper {c_d:.1f}) -> gold")
+                            return MatchResult(True, float(mv), int(cx), int(cy))
+                        logging.info(f"[DIAMOND] gold check: shape gold {mv:.2f} / copper {c_mv:.2f}, color dist gold {g_d:.1f} / copper {c_d:.1f}")
                     logging.info(f"[DIAMOND] {tpl} at ({cx}, {cy}) conf={mv:.2f} is {lbl} by color, skip")
                     res[max(0, ml[1] - th // 2):ml[1] + th // 2, max(0, ml[0] - tw // 2):ml[0] + tw // 2] = -1
                 return None
@@ -7705,7 +7724,8 @@ class UnifiedApp:
                     logging.info(f"[FARM] Pressing ESC to close trunk ({esc_i + 1}/4)...")
                     press_key_scancode(VK_ESCAPE, hold_ms=50.0)
                     # Poll until the trunk UI is gone (max 0.7 s, same cap as before)
-                    close_deadline = time.perf_counter() + 0.70
+                    # Wait up to 1.5 s: a 2nd ESC after the trunk already closed opens the pause map
+                    close_deadline = time.perf_counter() + 1.50
                     sleep_safe(0.15)
                     while self.farm_enabled and time.perf_counter() < close_deadline:
                         if not _is_trunk_open(grab_fullscreen())[0]:
