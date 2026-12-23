@@ -7404,9 +7404,11 @@ class UnifiedApp:
                         return True, f"inv_header conf={inv_m.confidence:.3f}"
                     if vision.match(frame, "btn_open_trunk", (1140, 740, 1640, 900), threshold=0.72).found:
                         return False, ""
-                    wt = vision.read_trunk_weight(frame, max_kg=float(self.trunk_capacity))
-                    if wt is not None:
-                        return True, f"trunk_weight={wt:.1f}/{self.trunk_capacity}"
+                    # Only trust the 'X/Y kg' text here: the bar alone gave false 800/800 reads
+                    # (ReShade) before the trunk window had even drawn.
+                    wtxt = vision.read_trunk_weight_text(frame)
+                    if wtxt is not None:
+                        return True, f"trunk_weight_text={wtxt[0]}/{wtxt[1]}"
                     # Diamond mode: gold in your hand/world fooled this check, so trust only the trunk UI.
                     for ore_name in (() if diamond_mode else ("copper", "gold", "iron")):
                         om = vision.match(frame, f"ore_{ore_name}", (950, 190, 1770, 850), threshold=0.70)
