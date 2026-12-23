@@ -1286,6 +1286,9 @@ class FarmVision:
         lab = cv2.cvtColor(c, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
         return lab[:, 1:].mean(axis=0)
 
+    ORE_AB_RESHADE = (("gold", (149.6, 143.9)), ("copper", (145.5, 123.6)),
+                      ("iron", (133.1, 113.8)), ("diamond", (126.0, 109.6)))
+
     def ore_color_label(self, frame: np.ndarray, cx: int, cy: int) -> Tuple[Optional[str], float]:
         """Gold/copper rocks have near-identical shapes; tell them apart by color (Lab a/b)."""
         if not hasattr(self, "_ore_ab"):
@@ -1302,6 +1305,9 @@ class FarmVision:
             return None, 999.0
         ab = self._center_ab(patch)
         dists = {k: float(np.linalg.norm(ab - ref)) for k, ref in self._ore_ab.items()}
+        # Same ores seen through ReShade (colours shift: gold looks pinker, iron bluer)
+        for k, ref in self.ORE_AB_RESHADE:
+            dists[k] = min(dists[k], float(np.linalg.norm(ab - np.array(ref, dtype=np.float32))))
         best = min(dists, key=dists.get)
         return best, dists[best]
 
