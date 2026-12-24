@@ -2882,6 +2882,8 @@ class UnifiedApp:
         self.monitor_var = tk.IntVar(value=int(self.cfg.get("monitor", 1)))
         self.aspect_16_10_var = tk.BooleanVar(value=(str(self.cfg.get("aspect_mode", "16:9")) == "16:10"))
         self.dxgi_var = tk.BooleanVar(value=bool(self.cfg.get("fullscreen_dxgi", True)))
+        # User choice: off = never use DXGI (normal screenshots; FiveM must be Borderless)
+        self.dxgi_allowed_var = tk.BooleanVar(value=bool(self.cfg.get("dxgi_allowed", True)))
         self.auto_precursor_var = tk.BooleanVar(value=bool(self.cfg.get("auto_precursor", False)))
         self.precursor_presses = 0
         self.dxgi_capturer = DXGICapturer()
@@ -4985,7 +4987,7 @@ class UnifiedApp:
     # -----------------------------------------------------------------------
     def _dxgi_ok(self) -> bool:
         """DXGI only while an automation is on (Ether, farm, safe, Auto E). Else it is closed."""
-        return bool(self.dxgi_var.get()) and bool(
+        return bool(self.dxgi_var.get()) and bool(self.dxgi_allowed_var.get()) and bool(
             self.ether_enabled or self.farm_enabled or self.safe_enabled
             or self.auto_precursor_var.get()
         )
@@ -5607,7 +5609,7 @@ class UnifiedApp:
         for text, var, tip in (
             ("Live preview", self.preview_var, "Show what the bot sees (Ether tab)"),
             ("16:10 bars", self.aspect_16_10_var, "Game set to 16:10 with black bars"),
-            ("DXGI fullscreen capture", self.dxgi_var, "Faster capture, works in fullscreen"),
+            ("DXGI fullscreen capture", self.dxgi_allowed_var, "On: needed for Fullscreen. Off: use with Borderless (less GPU load)"),
         ):
             r = tk.Frame(cap, bg=cb)
             r.pack(fill="x")
@@ -5815,6 +5817,7 @@ class UnifiedApp:
         self.cfg["monitor"] = int(self.monitor_var.get())
         self.cfg["aspect_mode"] = "16:10" if bool(self.aspect_16_10_var.get()) else "16:9"
         self.cfg["fullscreen_dxgi"] = bool(self.dxgi_var.get())
+        self.cfg["dxgi_allowed"] = bool(self.dxgi_allowed_var.get())
         self.cfg["auto_precursor"] = bool(self.auto_precursor_var.get())
         if not bool(self.dxgi_var.get()) and hasattr(self, "dxgi_capturer"):
             self.dxgi_capturer.stop()
@@ -6159,7 +6162,7 @@ class UnifiedApp:
         self._cycle_notify()
         # DXGI follows the automations: any on -> DXGI on, all off -> DXGI off.
         want_dxgi = bool(self.ether_enabled or self.farm_enabled or self.safe_enabled
-                         or self.auto_precursor_var.get())
+                         or self.auto_precursor_var.get()) and bool(self.dxgi_allowed_var.get())
         if bool(self.dxgi_var.get()) != want_dxgi:
             self.dxgi_var.set(want_dxgi)
             if isinstance(getattr(self, "_prev_toggle_states", None), dict):
