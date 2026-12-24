@@ -486,7 +486,7 @@ class DXGICapturer:
                 return frame if frame is not None else self.last_shot
             time.sleep(0.01)
 
-    def get_frame(self, output_idx: int = 0, fast: bool = False) -> Optional[np.ndarray]:
+    def get_frame(self, output_idx: int = 0, fast: bool = False, fast_fps: int = 100) -> Optional[np.ndarray]:
         with self.lock:
             if not self._ensure_cam(output_idx):
                 return None
@@ -495,7 +495,7 @@ class DXGICapturer:
             try:
                 if fast:
                     self.last_fast_t = now
-                    self._start_stream(100, output_idx)
+                    self._start_stream(fast_fps, output_idx)
                     frame = self._peek_stream()
                 elif self.running:
                     frame = self._peek_stream()
@@ -2884,9 +2884,6 @@ class UnifiedApp:
         self.dxgi_var = tk.BooleanVar(value=bool(self.cfg.get("fullscreen_dxgi", True)))
         self.auto_precursor_var = tk.BooleanVar(value=bool(self.cfg.get("auto_precursor", False)))
         self.precursor_presses = 0
-        self.auto_xmas_var = tk.BooleanVar(value=bool(self.cfg.get("auto_xmas", False)))
-        self.xmas_presses = 0
-        self.xmas_status = "Off"
         self.dxgi_capturer = DXGICapturer()
         self.topmost_var = tk.BooleanVar(value=bool(self.cfg.get("always_on_top", False)))
 
@@ -2927,9 +2924,6 @@ class UnifiedApp:
         self.precursor_thread = threading.Thread(target=self._precursor_worker, daemon=True)
         self.precursor_thread.start()
 
-        self.xmas_thread = threading.Thread(target=self._xmas_worker, daemon=True)
-        self.xmas_thread.start()
-
         if bool(self.web_panel_enabled_var.get()):
             self._start_web_panel()
         threading.Thread(target=self._cloud_worker, daemon=True).start()
@@ -2969,14 +2963,12 @@ class UnifiedApp:
         self.farm_tab = self._scroll_tab(" ⛏ Ore Farm ")        # Tab 1: Auto Ore Farm
         self.ether_tab = self._scroll_tab(" 🎯 Ether ")          # Tab 2: Ether Minigame
         self.notify_tab = self._scroll_tab(" 🔔 Phone Alert ")   # Tab 3: Phone Alert
-        self.xmas_tab = self._scroll_tab(" 🎄 Christmas ")       # Christmas Coin: press E when ready
         self.settings_tab = self._scroll_tab(" ⚙ Settings ")     # Tab 4: window / capture options
 
         self._build_farm_tab()
         self._build_ether_tab()
         self._build_notify_tab()
         self._build_autoe_tab()
-        self._build_xmas_tab()
         self._build_global_footer()
         # Re-pack the notebook last so the footer is laid out first and can never be squeezed out.
         self.notebook.pack_forget()
@@ -4982,7 +4974,6 @@ class UnifiedApp:
             "preview": (self.preview_var, s),
             "dxgi": (self.dxgi_var, s),
             "auto_precursor": (self.auto_precursor_var, s),
-            "auto_xmas": (self.auto_xmas_var, s),
             "topmost": (self.topmost_var, self._on_topmost_change),
             "tray": (self.tray_enabled_var, self._on_tray_settings_change),
             "start_hidden": (self.start_hidden_var, self._on_tray_settings_change),
@@ -4996,7 +4987,7 @@ class UnifiedApp:
         """DXGI only while an automation is on (Ether, farm, safe, Auto E). Else it is closed."""
         return bool(self.dxgi_var.get()) and bool(
             self.ether_enabled or self.farm_enabled or self.safe_enabled
-            or self.auto_precursor_var.get() or self.auto_xmas_var.get()
+            or self.auto_precursor_var.get()
         )
 
     PRECURSOR_ROI = (560, 760, 1360, 1060)  # 1080p box around the prompt (seen at 898..1022, 904..932)
@@ -5250,160 +5241,6 @@ class UnifiedApp:
             self.autoe_btn.configure(text="▶  OFF  (click to start)", bg="#3F3F46", fg="#FAFAFA",
                                      activebackground="#52525B", activeforeground="#FFFFFF")
         self.autoe_stat.configure(text=f"Pressed E: {self.precursor_presses}")
-
-    # -----------------------------------------------------------------------
-    # Christmas Coin bot: gold snowflake badge "พร้อมแล้ว / กด E เพื่อรับ" -> press E
-    # -----------------------------------------------------------------------
-    def _build_xmas_tab(self) -> None:
-        card = "#27272A"
-        box = tk.Frame(self.xmas_tab, bg=card, padx=12, pady=10)
-        box.pack(fill="x", padx=12, pady=(12, 4))
-        top = tk.Frame(box, bg=card)
-        top.pack(fill="x")
-        tk.Label(top, text="🎄 Christmas Coin", bg=card, fg="#F87171",
-                 font=("Segoe UI", 11, "bold")).pack(side="left")
-        self.xmas_stat = tk.Label(top, text="", bg=card, fg="#A1A1AA", font=("Segoe UI", 9))
-        self.xmas_stat.pack(side="right")
-        self.xmas_btn = tk.Button(box, text="", command=self._toggle_xmas, relief="flat",
-                                  cursor="hand2", font=("Segoe UI", 10, "bold"), pady=8)
-        self.xmas_btn.pack(fill="x", pady=(8, 4))
-        self.xmas_status_lbl = tk.Label(box, text="", bg=card, fg="#38BDF8", font=("Segoe UI", 9), anchor="w")
-        self.xmas_status_lbl.pack(fill="x")
-        tk.Label(box, text="Gold coin badge shows (ready) -> press E. FiveM must be in front.",
-                 bg=card, fg="#71717A", font=("Segoe UI", 8), anchor="w").pack(fill="x")
-
-    def _toggle_xmas(self) -> None:
-        self.auto_xmas_var.set(not bool(self.auto_xmas_var.get()))
-        self.xmas_status = "Looking for the coin..." if self.auto_xmas_var.get() else "Off"
-        self._on_settings_change()
-        self._refresh_xmas_tab()
-
-    def _refresh_xmas_tab(self) -> None:
-        if not hasattr(self, "xmas_btn"):
-            return
-        if bool(self.auto_xmas_var.get()):
-            self.xmas_btn.configure(text="■  ON  (click to stop)", bg="#DC2626", fg="#FFFFFF",
-                                    activebackground="#B91C1C", activeforeground="#FFFFFF")
-        else:
-            self.xmas_btn.configure(text="▶  OFF  (click to start)", bg="#3F3F46", fg="#FAFAFA",
-                                    activebackground="#52525B", activeforeground="#FFFFFF")
-        self.xmas_stat.configure(text=f"Coins taken: {self.xmas_presses}")
-        self.xmas_status_lbl.configure(text=self.xmas_status)
-
-    @staticmethod
-    def find_xmas_coin(frame_bgr: np.ndarray) -> Tuple[float, int, int, int]:
-        """Ready Christmas Coin badge: round saturated-gold blob (10-48 px radius at 1080p,
-        size changes with distance) with a white snowflake. Returns (fill, x, y, r); fill 0 = none."""
-        k = frame_bgr.shape[0] / 1080.0
-        hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
-        m = cv2.inRange(hsv, (12, 170, 200), (30, 255, 255))
-        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-        cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        best = (0.0, 0, 0, 0)
-        for c in cs:
-            area = cv2.contourArea(c)
-            (x, y), r = cv2.minEnclosingCircle(c)
-            if not (10 * k <= r <= 48 * k) or area < 250 * k * k:
-                continue
-            fill = area / (np.pi * r * r)
-            if fill < 0.6:
-                continue
-            x0, y0, rr = int(x), int(y), int(r * 0.5)
-            patch = hsv[max(0, y0 - rr):y0 + rr, max(0, x0 - rr):x0 + rr]
-            if patch.size == 0:
-                continue
-            if float(np.mean((patch[:, :, 1] < 90) & (patch[:, :, 2] > 200))) < 0.04:
-                continue
-            # Ready badge has a glowing GOLD ring around the coin; while the timer runs (blue ring,
-            # "เหรียญถัดไปใน 03:15") there is none -> do not press E.
-            ya, yb = max(0, int(y - r * 1.5)), min(hsv.shape[0], int(y + r * 1.5))
-            xa, xb = max(0, int(x - r * 1.5)), min(hsv.shape[1], int(x + r * 1.5))
-            sub = hsv[ya:yb, xa:xb]
-            yy, xx = np.mgrid[ya:yb, xa:xb]
-            d = np.hypot(xx - x, yy - y)
-            ring = (d > r * 1.05) & (d < r * 1.5)
-            gold = ring & (sub[:, :, 0] >= 14) & (sub[:, :, 0] <= 33) & (sub[:, :, 1] > 55) & (sub[:, :, 2] > 70)
-            if ring.sum() == 0 or gold.sum() / ring.sum() < 0.12:
-                continue
-            if fill > best[0]:
-                best = (float(fill), int(x), int(y), int(r))
-        return best
-
-    _xmas_text_tpl = None
-
-    @classmethod
-    def find_xmas_prompt(cls, frame_bgr: np.ndarray) -> float:
-        """The "E  รับ Christmas Coin" prompt (only shown when close enough to collect).
-        Needs the magenta E box AND the white text; returns the text match score (0 = none)."""
-        if cls._xmas_text_tpl is None:
-            cls._xmas_text_tpl = cv2.imread(str(TEMPLATES_DIR / "prompt_xmas_text.png"), cv2.IMREAD_GRAYSCALE)
-        tpl = cls._xmas_text_tpl
-        if tpl is None:
-            return 1.0  # template missing: do not block pressing
-        k = frame_bgr.shape[0] / 1080.0
-        roi = frame_bgr[int(760 * k):int(1060 * k), int(560 * k):int(1360 * k)]
-        if k != 1.0:
-            roi = cv2.resize(roi, None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_AREA)
-        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-        box = cv2.inRange(hsv, (135, 90, 150), (170, 255, 255))
-        n, _, st, _ = cv2.connectedComponentsWithStats(box)
-        best = 0.0
-        for i in range(1, n):
-            x, y, w, h, a = (int(v) for v in st[i])
-            if not (26 <= w <= 40 and 22 <= h <= 34 and a > 500):
-                continue
-            # Read the text ONLY inside the dark pill next to the E box, so a bright
-            # snowy background cannot disturb it.
-            c = hsv[y + 3:y + h - 3, max(0, x + w + 2 - 6):x + w + 2 + 140 + 6]
-            wm = ((c[:, :, 1] < 80) & (c[:, :, 2] > 215)).astype(np.uint8) * 255
-            if wm.shape[0] < tpl.shape[0] or wm.shape[1] < tpl.shape[1]:
-                continue
-            best = max(best, float(cv2.matchTemplate(wm, tpl, cv2.TM_CCOEFF_NORMED).max()))
-        return best if best >= 0.5 else 0.0
-
-    def _xmas_worker(self) -> None:
-        mss_cls = getattr(mss, "MSS", mss.mss)
-        last_press = 0.0
-        seen = 0
-        with mss_cls() as sct:
-            while self.running:
-                time.sleep(0.15)
-                try:
-                    if not bool(self.auto_xmas_var.get()):
-                        seen = 0
-                        continue
-                    fh = get_fivem_hwnd()
-                    if not fh or user32.GetForegroundWindow() != fh:
-                        self.xmas_status = "Waiting: FiveM must be in front"
-                        seen = 0
-                        continue
-                    if time.time() - last_press < 2.5:
-                        continue
-                    mon_idx = min(max(1, int(self.monitor_var.get())), len(sct.monitors) - 1)
-                    mon = sct.monitors[mon_idx]
-                    frame = None
-                    if self._dxgi_ok():
-                        frame = self.dxgi_capturer.get_frame(max(0, mon_idx - 1))
-                    if frame is None:
-                        frame = np.asarray(sct.grab(mon))[:, :, :3]
-                    frame = np.ascontiguousarray(frame)
-                    fill, x, y, r = self.find_xmas_coin(frame)
-                    near = fill >= 0.6 and self.find_xmas_prompt(frame) > 0
-                    seen = seen + 1 if near else 0
-                    if seen >= 2:
-                        press_key_scancode(VK_E, hold_ms=100.0)
-                        last_press = time.time()
-                        seen = 0
-                        self.xmas_presses += 1
-                        self.xmas_status = f"Pressed E (#{self.xmas_presses})"
-                        logging.info(f"[XMAS] Coin ready (fill={fill:.2f}) at ({x},{y}) r={r}, pressed E (#{self.xmas_presses})")
-                    else:
-                        self.xmas_status = ("Coin seen..." if seen else
-                                            ("Coin ready: walk closer (E prompt not showing)" if fill >= 0.6
-                                             else "Looking for the coin..."))
-                except Exception as e:
-                    logging.warning(f"[XMAS] error: {e}")
-                    time.sleep(2)
 
     def _refresh_shop_tab(self) -> None:
         if not hasattr(self, "shop_lbls"):
@@ -5866,7 +5703,6 @@ class UnifiedApp:
             "aspect_16_10": bool(self.aspect_16_10_var.get()),
             "dxgi": bool(self.dxgi_var.get()),
             "auto_precursor": bool(self.auto_precursor_var.get()),
-            "auto_xmas": bool(self.auto_xmas_var.get()),
         }
 
     def _refresh_toggle_effects(self) -> None:
@@ -5980,7 +5816,6 @@ class UnifiedApp:
         self.cfg["aspect_mode"] = "16:10" if bool(self.aspect_16_10_var.get()) else "16:9"
         self.cfg["fullscreen_dxgi"] = bool(self.dxgi_var.get())
         self.cfg["auto_precursor"] = bool(self.auto_precursor_var.get())
-        self.cfg["auto_xmas"] = bool(self.auto_xmas_var.get())
         if not bool(self.dxgi_var.get()) and hasattr(self, "dxgi_capturer"):
             self.dxgi_capturer.stop()
         self.cfg["show_preview"] = bool(self.preview_var.get())
@@ -6324,7 +6159,7 @@ class UnifiedApp:
         self._cycle_notify()
         # DXGI follows the automations: any on -> DXGI on, all off -> DXGI off.
         want_dxgi = bool(self.ether_enabled or self.farm_enabled or self.safe_enabled
-                         or self.auto_precursor_var.get() or self.auto_xmas_var.get())
+                         or self.auto_precursor_var.get())
         if bool(self.dxgi_var.get()) != want_dxgi:
             self.dxgi_var.set(want_dxgi)
             if isinstance(getattr(self, "_prev_toggle_states", None), dict):
@@ -6334,7 +6169,6 @@ class UnifiedApp:
         try:
             self._refresh_shop_tab()
             self._refresh_autoe_tab()
-            self._refresh_xmas_tab()
         except Exception:
             pass
 
@@ -6835,7 +6669,8 @@ class UnifiedApp:
                     if user32.GetForegroundWindow() != fh and last_fivem_frame[0] is not None:
                         return last_fivem_frame[0]
                 if self._dxgi_ok():
-                    dx_frame = self.dxgi_capturer.get_frame(max(0, mon_idx - 1), fast=True)
+                    # Ore farm: 30 FPS is plenty and keeps GPU load low (100 FPS + ReShade hung the GPU)
+                    dx_frame = self.dxgi_capturer.get_frame(max(0, mon_idx - 1), fast=True, fast_fps=30)
                     if dx_frame is not None:
                         if dx_frame.shape[1] != mon["width"] or dx_frame.shape[0] != mon["height"]:
                             dx_frame = cv2.resize(dx_frame, (mon["width"], mon["height"]), interpolation=cv2.INTER_LINEAR)
