@@ -49,7 +49,7 @@ button:disabled{opacity:.35}
 input[type=range]{width:100%;height:40px;accent-color:var(--blue)}
 input[type=text],input[type=number],input[type=password]{width:100%;font:inherit;padding:14px;border-radius:12px;border:0;background:var(--line);color:#fff;-webkit-user-select:text;user-select:text}
 .shot{width:100%;border-radius:12px;margin-top:10px;display:none}
-.tabs{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,1fr);background:#111113;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:5}
+.tabs{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(4,1fr);background:#111113;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:5}
 .tabs button{background:none;min-height:58px;font-size:12px;color:var(--mut);display:flex;flex-direction:column;align-items:center;gap:2px;font-weight:600;border-radius:12px}
 .tabs button i{font-style:normal;font-size:22px}
 .tabs button.act{color:#fff;background:#27272a}
@@ -72,12 +72,15 @@ input[type=text],input[type=number],input[type=password]{width:100%;font:inherit
 .pc{flex:none;min-height:46px;padding:6px 14px;border-radius:14px;background:var(--card);font-size:15px;white-space:nowrap;display:flex;align-items:center;gap:8px}
 .pc.sel{background:#2563eb;box-shadow:inset 0 0 0 2px #93c5fd}
 .pc .dot{width:9px;height:9px}
-.mk{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+.mk{display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
 .mk:first-child{border-top:0}
-.mk .ic{width:38px;height:38px;border-radius:8px;flex:none}
-.mk .nm{height:34px;max-width:46%;object-fit:contain;object-position:left;flex:1 1 auto;min-width:0}
-.mk .pr{margin-left:auto;text-align:right;font-size:13px;line-height:1.35;white-space:nowrap}
-.mk .s{color:var(--blue);font-weight:700}.mk .b{color:var(--purple);font-weight:700}.mk .q{color:var(--mut)}
+.mk .ic{width:46px;height:46px;border-radius:10px;flex:none}
+.mk .bx{flex:1;min-width:0}
+.mk .nm{display:block;width:100%;max-width:300px;height:auto;border-radius:6px}
+.mk .pr{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-top:4px}
+.mk .s{color:var(--blue);font-weight:800;font-size:18px}
+.mk .b{color:var(--purple);font-weight:700;font-size:15px}
+.mk .q{color:var(--mut);font-size:13px}
 .offline{background:#7f1d1d;color:#fff;padding:10px;border-radius:12px;margin-bottom:10px;display:none;text-align:center;font-weight:700}
 </style></head><body>
 
@@ -453,8 +456,8 @@ function drawMk(){
  const ago=Math.round((Date.now()-MK.ts)/60000);
  $("mkInfo").textContent=MK.rows.length+" items · checked "+(ago<1?"just now":ago+" min ago");
  $("mkList").innerHTML=MK.rows.filter(r=>!f||String(r.s).includes(f)||String(r.b).includes(f)).map(r=>
-  '<div class="mk"><img class="ic" src="data:image/jpeg;base64,'+r.i+'"><img class="nm" src="data:image/jpeg;base64,'+r.n+'">'+
-  '<div class="pr"><div class="s">'+money(r.s)+'</div><div class="b">'+(r.b==null?'<span class="q">no buyer</span>':"buy "+money(r.b))+'</div><div class="q">'+(r.q==null?"none for sale":r.q.toLocaleString("en-US")+" for sale")+'</div></div></div>').join("");
+  '<div class="mk"><img class="ic" src="data:image/jpeg;base64,'+r.i+'"><div class="bx"><img class="nm" src="data:image/jpeg;base64,'+r.n+'">'+
+  '<div class="pr"><span class="s">'+money(r.s)+'</span>'+(r.b==null?'':'<span class="b">buy '+money(r.b)+'</span>')+'<span class="q">'+(r.q==null?"none for sale":r.q.toLocaleString("en-US")+" for sale")+'</span></div></div></div>').join("");
 }
 async function loadMk(force){
  if(!LOGGED)return;const now=Date.now();
