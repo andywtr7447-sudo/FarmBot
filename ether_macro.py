@@ -78,6 +78,7 @@ SCANCODE_ESC = 0x01
 
 VK_6 = 0x36
 VK_7 = 0x37
+VK_F4 = 0x73
 VK_F6 = 0x75
 VK_F7 = 0x76
 VK_F8 = 0x77
@@ -1232,7 +1233,7 @@ class FarmVision:
             self.templates[name] = img
 
         # Optional: food / stress item pictures and the game's digit shapes (for "4/10" counts).
-        for name in ("item_food", "item_stress"):
+        for name in ("item_food", "item_stress", "mk_f4_home", "mk_dd_market", "mk_header", "mk_next"):
             p = template_dir / f"{name}.png"
             img = cv2.imread(str(p), cv2.IMREAD_COLOR) if p.exists() else None
             if img is not None:
@@ -2289,6 +2290,157 @@ def play_beep_off() -> None:
     threading.Thread(target=_sound, daemon=True).start()
 
 
+# ---------------------------------------------------------------------------
+# Central market (ตลาดกลาง) price reader. Frames are read at 1920x1080.
+# Windows OCR has no Thai, so items are shown as pictures and the numbers are
+# read with the game's own digit shapes (templates/mkt_glyphs.npz).
+# ---------------------------------------------------------------------------
+MOUSEEVENTF_WHEEL = 0x0800
+
+
+def mouse_wheel(x: int, y: int, notches: int) -> None:
+    """notches < 0 scrolls down."""
+    user32.SetCursorPos(int(x), int(y))
+    time.sleep(0.04)
+    for _ in range(abs(notches)):
+        d = (120 if notches > 0 else -120) & 0xFFFFFFFF
+        ev = INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=0, dy=0, mouseData=d, dwFlags=MOUSEEVENTF_WHEEL, time=0, dwExtraInfo=None))
+        user32.SendInput(1, ctypes.byref(ev), ctypes.sizeof(INPUT))
+        time.sleep(0.03)
+
+
+class MarketReader:
+    QTY_X = (1000, 1125)
+    SELL_X = (1130, 1340)
+    BUY_X = (1340, 1550)
+
+    def __init__(self) -> None:
+        self.ok = False
+        try:
+            b = np.load(str(TEMPLATES_DIR / "mkt_glyphs.npz"))
+            self.XW = b["XW"].reshape(len(b["XW"]), -1)
+            self.YW = b["YW"]
+            self.XP = b["XP"].reshape(len(b["XP"]), -1)
+            self.YP = b["YP"]
+            self.ok = True
+        except Exception as e:
+            logging.warning(f"[MARKET] digit shapes missing: {e}")
+
+    @staticmethod
+    def norm(frame: np.ndarray) -> np.ndarray:
+        h, w = frame.shape[:2]
+        if abs(w - 1920) <= 12 and abs(h - 1080) <= 12:  # cropped screenshot: pad, do not stretch
+            frame = cv2.copyMakeBorder(frame[:1080, :1920], 0, max(0, 1080 - h), 0, max(0, 1920 - w), cv2.BORDER_REPLICATE)
+        elif w != 1920 or h != 1080:
+            frame = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_AREA)
+        return frame
+
+    @staticmethod
+    def rows(f: np.ndarray) -> List[Tuple[int, int]]:
+        g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.int32)
+        band = g[:, 700:1500]
+        m = band.mean(1)
+        sd = band.std(1)
+        seps: List[int] = []
+        for y in range(215, 945):
+            if 35 <= m[y] <= 90 and m[y] - max(m[y - 2], m[y + 2]) > 12 and sd[y] < 12:  # thin line, darker without ReShade
+                if not seps or y - seps[-1] > 5:
+                    seps.append(y)
+        r = [(a, b) for a, b in zip(seps, seps[1:]) if 60 < b - a < 76]
+        if seps and seps[-1] + 68 <= 948:
+            r.append((seps[-1], seps[-1] + 68))
+        return r
+
+    @staticmethod
+    def _glyphs_color(f, a, b, x0, x1, top_line=False):
+        c = f[a + 4:b - 4, x0:x1].astype(np.float32)
+        mx, mn = c.max(2), c.min(2)
+        v = np.where((mx - mn > 30) | (mx > 200), mx, 0)  # coloured or bright white; grey Thai text dropped
+        if v.max() < 90:
+            return []
+        v = cv2.resize(v, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        m = (v > max(105, 0.62 * v.max())).astype(np.uint8)
+        n, _, st, _ = cv2.connectedComponentsWithStats(m, 8)
+        comps = [st[i] for i in range(1, n) if st[i][4] > 20]
+        if not comps:
+            return []
+        comps.sort(key=lambda q: q[1] + q[3] / 2)
+        lines = [[comps[0]]]
+        for q in comps[1:]:
+            if abs((q[1] + q[3] / 2) - (lines[-1][-1][1] + lines[-1][-1][3] / 2)) < 24:
+                lines[-1].append(q)
+            else:
+                lines.append([q])
+        line = lines[0] if top_line else max(lines, key=len)
+        H = max(q[3] for q in line)
+        out = []
+        parts = [q for q in sorted(line, key=lambda q: q[0]) if q[3] >= 0.6 * H]
+        if len(parts) >= 2:
+            rest = sorted(q[3] for q in parts[1:])
+            med = rest[len(rest) // 2]
+            gap = parts[1][0] - (parts[0][0] + parts[0][2])
+            # '$' sticks out above/below the digits, or (faint) is shorter and has a space after it
+            if parts[0][3] > 1.08 * med or (parts[0][3] < 0.92 * med and gap > 12):
+                parts = parts[1:]
+        for q in parts:
+            x, y, w, h, _ = q
+            k = max(1, int(round(w / (0.78 * h))))
+            for j in range(k):
+                xa, xb = x + int(round(j * w / k)), x + int(round((j + 1) * w / k))
+                g = (m[y:y + h, xa:xb] * 255).astype(np.uint8)
+                out.append(cv2.resize(g, (10, 16), interpolation=cv2.INTER_AREA).astype(np.float32) / 255)
+        return out
+
+    @staticmethod
+    def _glyphs_white(f, a, b, x0, x1):
+        mx = f[a + 4:b - 4, x0:x1].max(2)
+        mask = (mx > 150).astype(np.uint8)
+        n, _, st, _ = cv2.connectedComponentsWithStats(mask, 8)
+        comps = [st[i] for i in range(1, n) if st[i][4] >= 4]
+        if not comps:
+            return []
+        H = max(q[3] for q in comps)
+        out = []
+        for q in sorted(comps, key=lambda q: q[0]):
+            x, y, w, h, _ = q
+            if h < 0.6 * H:
+                continue
+            g = (mask[y:y + h, x:x + w] * 255).astype(np.uint8)
+            out.append(cv2.resize(g, (10, 16), interpolation=cv2.INTER_AREA).astype(np.float32) / 255)
+        return out
+
+    @staticmethod
+    def _cls(gs, X, Y) -> Optional[int]:
+        s = "".join(str(Y[((X - q.reshape(-1)) ** 2).sum(1).argmin()]) for q in gs).replace("$", "")
+        return int(s) if s.isdigit() and len(s) <= 12 else None
+
+    def read(self, frame: np.ndarray) -> List[dict]:
+        f = self.norm(frame)
+        out = []
+        for a, b in self.rows(f):
+            icon = f[a + 9:b - 9, 557:606].copy()
+            name = f[a + 8:b - 8, 610:905].copy()
+            out.append({
+                "icon": icon, "name": name,
+                "q": self._cls(self._glyphs_white(f, a, b, *self.QTY_X), self.XW, self.YW),
+                "s": self._cls(self._glyphs_color(f, a, b, *self.SELL_X, top_line=True), self.XP, self.YP),
+                "b": self._cls(self._glyphs_color(f, a, b, *self.BUY_X), self.XP, self.YP),
+            })
+        return out
+
+    @staticmethod
+    def same(r1: dict, r2: dict) -> bool:
+        try:
+            if (r1["q"], r1["s"], r1["b"]) != (r2["q"], r2["s"], r2["b"]):
+                return False
+            # same item = (almost) no strongly different pixels; '5' vs '6' in a name is enough to differ
+            d = int((np.abs(r1["name"].astype(np.int16) - r2["name"].astype(np.int16)).max(2) > 70).sum())
+            d2 = int((np.abs(r1["icon"].astype(np.int16) - r2["icon"].astype(np.int16)).max(2) > 70).sum())
+            return d < 12 and d2 < 30
+        except Exception:
+            return False
+
+
 def compute_feedback_includes(guess: str, secret: str) -> Tuple[str, str, str, str]:
     res = []
     for i in range(4):
@@ -2967,6 +3119,7 @@ class UnifiedApp:
         self.ether_tab = self._scroll_tab(" 🎯 Ether ")          # Tab 2: Ether Minigame
         self.notify_tab = self._scroll_tab(" 🔔 Phone Alert ")   # Tab 3: Phone Alert
         self.dtx_tab = self._scroll_tab(" 💎 Diamond ")          # Move diamonds bag -> open trunk
+        self.mkt_tab = self._scroll_tab(" 📈 Market ")           # Central market prices -> phone
         self.settings_tab = self._scroll_tab(" ⚙ Settings ")     # Tab 4: window / capture options
 
         self._build_farm_tab()
@@ -2974,6 +3127,7 @@ class UnifiedApp:
         self._build_notify_tab()
         self._build_autoe_tab()
         self._build_dtx_tab()
+        self._build_mkt_tab()
         self._build_global_footer()
         # Re-pack the notebook last so the footer is laid out first and can never be squeezed out.
         self.notebook.pack_forget()
@@ -4930,6 +5084,10 @@ class UnifiedApp:
                     push_now = False
                     push_status(link)
                     last_push = time.time()
+                if getattr(self, "mkt_dirty", False):
+                    self.mkt_dirty = False
+                    link.db("PUT", "market", self._mkt_payload())
+                    logging.info(f"[MARKET] Sent {len(self.mkt_rows)} prices to the phone")
                 if not self.cloud_status_ok:
                     self._cloud_set_status(f"✅ Connected as {user} (this PC: {pc}). Log in with the same details on your phone.", True)
                 nap(0.7 if watching else 3.0)
@@ -5437,6 +5595,265 @@ class UnifiedApp:
             self.dtx_status = f"Error: {e}"
             time.sleep(2.0)
 
+    # -----------------------------------------------------------------------
+    # Market prices: F4 -> เมืองและกิจกรรม -> ตลาดกลาง -> ตลาด -> read every page -> ESC
+    # -----------------------------------------------------------------------
+    def _build_mkt_tab(self) -> None:
+        card = "#27272A"
+        self.mkt_on_var = tk.BooleanVar(value=bool(self.cfg.get("market_on", False)))
+        self.mkt_every = max(1, int(self.cfg.get("market_every_min", 15)))
+        self.mkt_last_t = 0.0
+        self.mkt_busy = False
+        self.mkt_rows: List[dict] = []
+        self.mkt_done_ts = 0
+        self.mkt_dirty = False
+        self.mkt_status = "Off"
+        self._mkt_reader = MarketReader()
+        box = tk.Frame(self.mkt_tab, bg=card, padx=12, pady=10)
+        box.pack(fill="x", padx=12, pady=(12, 4))
+        top = tk.Frame(box, bg=card)
+        top.pack(fill="x")
+        tk.Label(top, text="📈 Market prices", bg=card, fg="#38BDF8", font=("Segoe UI", 11, "bold")).pack(side="left")
+        self.mkt_stat = tk.Label(top, text="", bg=card, fg="#A1A1AA", font=("Segoe UI", 9))
+        self.mkt_stat.pack(side="right")
+        self.mkt_btn = tk.Button(box, text="", command=self._toggle_mkt, relief="flat", cursor="hand2",
+                                 font=("Segoe UI", 10, "bold"), pady=6)
+        self.mkt_btn.pack(fill="x", pady=(8, 4))
+        row = tk.Frame(box, bg=card)
+        row.pack(fill="x", pady=(2, 2))
+        tk.Label(row, text="Check every", bg=card, fg="#E4E4E7", font=("Segoe UI", 9)).pack(side="left")
+        self.mkt_every_var = tk.StringVar(value=str(self.mkt_every))
+        ent = tk.Entry(row, textvariable=self.mkt_every_var, width=5, justify="center", bg="#18181B", fg="#FAFAFA",
+                       insertbackground="#FAFAFA", relief="flat")
+        ent.pack(side="left", padx=6)
+        tk.Label(row, text="minutes", bg=card, fg="#E4E4E7", font=("Segoe UI", 9)).pack(side="left")
+        tk.Button(row, text="Save", command=self._mkt_save_every, relief="flat", bg="#3F3F46", fg="#FAFAFA",
+                  cursor="hand2", font=("Segoe UI", 8)).pack(side="left", padx=6)
+        tk.Button(box, text="🔎 Check now", command=self._mkt_check_now, relief="flat", bg="#0369A1", fg="#FFFFFF",
+                  activebackground="#075985", cursor="hand2", font=("Segoe UI", 9, "bold"), pady=4).pack(fill="x", pady=(6, 2))
+        self.mkt_status_lbl = tk.Label(box, text="", bg=card, fg="#38BDF8", font=("Segoe UI", 9), anchor="w",
+                                       justify="left", wraplength=420)
+        self.mkt_status_lbl.pack(fill="x")
+        tk.Label(box, text="While farming it only checks between rounds (after the trunk, before E).\nPrices show on the phone page (Market tab).",
+                 bg=card, fg="#71717A", font=("Segoe UI", 8), anchor="w", justify="left").pack(fill="x", pady=(6, 0))
+        self._refresh_mkt_tab()
+        threading.Thread(target=self._mkt_idle_worker, daemon=True).start()
+
+    def _mkt_save_every(self) -> None:
+        try:
+            self.mkt_every = max(1, min(720, int(self.mkt_every_var.get().strip())))
+        except ValueError:
+            pass
+        self.mkt_every_var.set(str(self.mkt_every))
+        self._on_settings_change()
+        self._refresh_mkt_tab()
+
+    def _toggle_mkt(self) -> None:
+        self.mkt_on_var.set(not bool(self.mkt_on_var.get()))
+        self.mkt_status = "Waiting for the next check..." if self.mkt_on_var.get() else "Off"
+        self._on_settings_change()
+        self._refresh_mkt_tab()
+
+    def _refresh_mkt_tab(self) -> None:
+        if not hasattr(self, "mkt_btn"):
+            return
+        if bool(self.mkt_on_var.get()):
+            self.mkt_btn.configure(text=f"■  ON  (every {self.mkt_every} min)  click to stop", bg="#0369A1", fg="#FFFFFF",
+                                   activebackground="#075985", activeforeground="#FFFFFF")
+        else:
+            self.mkt_btn.configure(text="▶  OFF  (click to start)", bg="#3F3F46", fg="#FAFAFA",
+                                   activebackground="#52525B", activeforeground="#FFFFFF")
+        last = time.strftime("%H:%M", time.localtime(self.mkt_done_ts / 1000)) if self.mkt_done_ts else "never"
+        self.mkt_stat.configure(text=f"{len(self.mkt_rows)} items · last {last}")
+        self.mkt_status_lbl.configure(text=self.mkt_status)
+        self.mkt_tab.after(1000, self._refresh_mkt_tab)
+
+    def _market_due(self) -> bool:
+        if not hasattr(self, "mkt_on_var") or self.mkt_busy:
+            return False
+        if getattr(self, "_mkt_force_once", False):
+            self._mkt_force_once = False
+            return True
+        return bool(self.mkt_on_var.get()) and time.time() - self.mkt_last_t >= self.mkt_every * 60
+
+    def _mkt_check_now(self) -> None:
+        if self.farm_enabled:
+            self.mkt_last_t = 0.0  # farm does it at the next round break
+            self.mkt_status = "Will check at the next round break."
+            self._mkt_force_once = True
+            return
+        if self.mkt_busy:
+            return
+        threading.Thread(target=self._mkt_scan_standalone, daemon=True).start()
+
+    def _mkt_grabber(self):
+        mss_cls = getattr(mss, "MSS", mss.mss)
+        sct = mss_cls()
+        mon_idx = min(max(1, int(self.monitor_var.get())), len(sct.monitors) - 1)
+        mon = sct.monitors[mon_idx]
+        use_dx = bool(self.dxgi_allowed_var.get())
+
+        def grab() -> np.ndarray:
+            if use_dx:
+                fr = self.dxgi_capturer.get_frame(max(0, mon_idx - 1))
+                if fr is not None and fr.shape[1] == mon["width"] and fr.shape[0] == mon["height"]:
+                    return fr
+            return np.ascontiguousarray(np.array(sct.grab(mon))[:, :, :3])
+        return grab
+
+    def _mkt_scan_standalone(self) -> None:
+        fh = get_fivem_hwnd()
+        if fh and user32.GetForegroundWindow() != fh:
+            focus_window(fh)
+            time.sleep(0.4)
+        try:
+            self._market_scan(self._mkt_grabber())
+        except Exception:
+            logging.exception("[MARKET] scan error")
+
+    def _mkt_idle_worker(self) -> None:
+        """Farm off: check on the timer while FiveM is in front."""
+        while self.running:
+            time.sleep(5.0)
+            try:
+                if self.farm_enabled or not self._market_due():
+                    continue
+                fh = get_fivem_hwnd()
+                if not fh or user32.GetForegroundWindow() != fh:
+                    self.mkt_status = "Waiting: FiveM must be in front"
+                    continue
+                self._market_scan(self._mkt_grabber())
+            except Exception:
+                logging.exception("[MARKET] idle worker error")
+
+    def _market_scan(self, grab) -> bool:
+        """Open the market, read every row on every page, close it. Never leaves a menu open."""
+        if self.mkt_busy:
+            return False
+        self.mkt_busy = True
+        self.mkt_last_t = time.time()
+        reader = self._mkt_reader
+        vision = FarmVision(TEMPLATES_DIR, 1920, 1080)
+        t0 = time.time()
+
+        def st(t: str) -> None:
+            self.mkt_status = t
+            logging.info(f"[MARKET] {t}")
+
+        def frame() -> np.ndarray:
+            return MarketReader.norm(grab())
+
+        def wait(tpl: str, roi, timeout: float, th: float = 0.8):
+            end = time.time() + timeout
+            while time.time() < end:
+                m = vision.match(frame(), tpl, roi, threshold=th)
+                if m.found:
+                    return m
+                time.sleep(0.08)
+            return None
+
+        H = lambda f: vision.match(f, "mk_header", (320, 130, 560, 210), threshold=0.8).found
+        sx, sy = user32.GetSystemMetrics(0) / 1920.0, user32.GetSystemMetrics(1) / 1080.0
+        P = lambda x, y: (int(round(x * sx)), int(round(y * sy)))
+        rows: List[dict] = []
+        ok = False
+        try:
+            if not reader.ok:
+                st("Market digit shapes missing (templates/mkt_glyphs.npz).")
+                return False
+            press_key_scancode(VK_F4, hold_ms=60.0)
+            if not wait("mk_f4_home", (400, 130, 700, 230), 3.0):
+                st("F4 menu did not open. Skipped this time.")
+                return False
+            time.sleep(0.25)
+            mouse_click(*P(668, 178), hold_ms=40.0)
+            dd = wait("mk_dd_market", (330, 215, 1600, 280), 2.5)
+            if not dd:
+                st("Could not find ตลาดกลาง in the menu. Skipped.")
+                return False
+            mouse_click(*P(dd.center_x, dd.center_y), hold_ms=40.0)
+            if not wait("mk_header", (320, 130, 560, 210), 4.0):
+                st("Market did not open. Skipped.")
+                return False
+            mouse_click(*P(410, 245), hold_ms=40.0)  # ตลาด
+            time.sleep(0.8)
+            park = P(410, 650)
+            listpt = P(1060, 600)
+
+            def add(fr: np.ndarray) -> int:
+                n = 0
+                for r in reader.read(fr):
+                    if r["q"] is None and r["s"] is None and r["b"] is None:
+                        continue
+                    if any(MarketReader.same(r, o) for o in rows):
+                        continue
+                    rows.append(r)
+                    n += 1
+                return n
+
+            for page in range(1, 6):
+                user32.SetCursorPos(*park)
+                time.sleep(0.35)
+                add(frame())
+                still = 0
+                for _ in range(15):
+                    mouse_wheel(listpt[0], listpt[1], -3)
+                    user32.SetCursorPos(*park)
+                    time.sleep(0.4)
+                    if add(frame()) == 0:
+                        still += 1
+                        if still >= 2:
+                            break
+                    else:
+                        still = 0
+                st(f"Page {page}: {len(rows)} items so far")
+                f = frame()
+                nx = vision.match(f, "mk_next", (900, 880, 1300, 945), threshold=0.85)
+                if not nx.found:
+                    break
+                before = len(rows)
+                mouse_click(*P(nx.center_x, nx.center_y), hold_ms=40.0)
+                time.sleep(0.7)
+                mouse_wheel(listpt[0], listpt[1], 30)  # back to the top of the new page
+                user32.SetCursorPos(*park)
+                time.sleep(0.4)
+                if add(frame()) == 0:
+                    mouse_wheel(listpt[0], listpt[1], -3)
+                    user32.SetCursorPos(*park)
+                    time.sleep(0.4)
+                    if add(frame()) == 0 and len(rows) == before:
+                        break  # last page: ถัดไป changed nothing
+            ok = len(rows) > 0
+            if ok:
+                self.mkt_rows = rows
+                self.mkt_done_ts = int(time.time() * 1000)
+                self.mkt_dirty = True
+                st(f"✅ Read {len(rows)} items in {time.time() - t0:.0f} s ({time.strftime('%H:%M')})")
+            else:
+                st("Market open but no rows read.")
+            return ok
+        finally:
+            for _ in range(4):  # ESC until the market and F4 menu are gone
+                f = frame()
+                if not H(f) and not vision.match(f, "mk_f4_home", (400, 130, 700, 230), threshold=0.8).found:
+                    break
+                press_key_scancode(VK_ESCAPE, hold_ms=60.0)
+                time.sleep(0.6)
+            self.mkt_busy = False
+
+    def _mkt_payload(self) -> dict:
+        import base64
+        out = []
+        for r in self.mkt_rows:
+            ok1, b1 = cv2.imencode(".jpg", r["icon"], [cv2.IMWRITE_JPEG_QUALITY, 75])
+            ok2, b2 = cv2.imencode(".jpg", r["name"], [cv2.IMWRITE_JPEG_QUALITY, 70])
+            out.append({
+                "i": base64.b64encode(b1.tobytes()).decode("ascii") if ok1 else "",
+                "n": base64.b64encode(b2.tobytes()).decode("ascii") if ok2 else "",
+                "q": r["q"], "s": r["s"], "b": r["b"],
+            })
+        return {"ts": self.mkt_done_ts, "rows": out}
+
     def _refresh_shop_tab(self) -> None:
         if not hasattr(self, "shop_lbls"):
             return
@@ -5511,6 +5928,9 @@ class UnifiedApp:
             var.set(bool(v))
             apply()
             return f"{a}: {'ON' if v else 'OFF'}"
+        if a == "market_now":
+            self._mkt_check_now()
+            return "Market check: at the next round break" if self.farm_enabled else "Checking market now..."
         if a == "farm":
             if bool(v) != self.farm_enabled:
                 self.toggle_farm()
@@ -6012,6 +6432,9 @@ class UnifiedApp:
         self.cfg["fullscreen_dxgi"] = bool(self.dxgi_var.get())
         self.cfg["dxgi_allowed"] = bool(self.dxgi_allowed_var.get())
         self.cfg["auto_precursor"] = bool(self.auto_precursor_var.get())
+        if hasattr(self, "mkt_on_var"):
+            self.cfg["market_on"] = bool(self.mkt_on_var.get())
+            self.cfg["market_every_min"] = int(self.mkt_every)
         if not bool(self.dxgi_var.get()) and hasattr(self, "dxgi_capturer"):
             self.dxgi_capturer.stop()
         self.cfg["show_preview"] = bool(self.preview_var.get())
@@ -7216,6 +7639,13 @@ class UnifiedApp:
                                     pass
                             focus_window(fivem_h)
                             sleep_safe(0.35)
+
+                    # Market prices: only here, between rounds (trunk closed, not mining yet)
+                    if self._market_due():
+                        self.farm_status_text = "📈 Checking market prices..."
+                        self._market_scan(grab_fullscreen)
+                        if not self.farm_enabled:
+                            continue
 
                     # 1. Open Mine Selector with E
                     menu_hdr = None
