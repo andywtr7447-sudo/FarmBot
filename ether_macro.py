@@ -5254,7 +5254,7 @@ class UnifiedApp:
         card = "#27272A"
         self.dtx_running = False
         self.dtx_total = 0
-        self.dtx_status = "Open the trunk in game, then press F6 (or the button)."
+        self.dtx_status = "Off"
         box = tk.Frame(self.dtx_tab, bg=card, padx=12, pady=10)
         box.pack(fill="x", padx=12, pady=(12, 4))
         top = tk.Frame(box, bg=card)
@@ -5263,14 +5263,13 @@ class UnifiedApp:
                  font=("Segoe UI", 11, "bold")).pack(side="left")
         self.dtx_stat = tk.Label(top, text="", bg=card, fg="#A1A1AA", font=("Segoe UI", 9))
         self.dtx_stat.pack(side="right")
-        self.dtx_btn = tk.Button(box, text="▶  Move diamonds now  (F6)", command=self.start_diamond_transfer,
-                                 relief="flat", cursor="hand2", font=("Segoe UI", 10, "bold"), pady=6,
-                                 bg="#0369A1", fg="#FFFFFF", activebackground="#075985", activeforeground="#FFFFFF")
+        self.dtx_btn = tk.Button(box, text="", command=self.start_diamond_transfer,
+                                 relief="flat", cursor="hand2", font=("Segoe UI", 10, "bold"), pady=6)
         self.dtx_btn.pack(fill="x", pady=(8, 4))
         self.dtx_status_lbl = tk.Label(box, text="", bg=card, fg="#38BDF8", font=("Segoe UI", 9),
                                        anchor="w", justify="left", wraplength=420)
         self.dtx_status_lbl.pack(fill="x")
-        tk.Label(box, text="1. Stand at the car and open the trunk yourself.\n2. Press F6. The bot moves every diamond stack from your bag.",
+        tk.Label(box, text="ON: whenever the trunk is open and diamonds are in your bag, they are moved.\nF6 = ON / OFF. Does not run while ore farming.",
                  bg=card, fg="#71717A", font=("Segoe UI", 8), anchor="w", justify="left").pack(fill="x", pady=(6, 0))
         self._refresh_dtx_tab()
 
@@ -5279,26 +5278,47 @@ class UnifiedApp:
             return
         self.dtx_stat.configure(text=f"Moved: {self.dtx_total}")
         self.dtx_status_lbl.configure(text=self.dtx_status)
-        self.dtx_btn.configure(text="■  Working..." if self.dtx_running else "▶  Move diamonds now  (F6)")
         if self.dtx_running:
+            self.dtx_btn.configure(text="■  ON  (F6 to stop)", bg="#0369A1", fg="#FFFFFF",
+                                   activebackground="#075985", activeforeground="#FFFFFF")
             self.dtx_tab.after(300, self._refresh_dtx_tab)
+        else:
+            self.dtx_btn.configure(text="▶  OFF  (F6 to start)", bg="#3F3F46", fg="#FAFAFA",
+                                   activebackground="#52525B", activeforeground="#FFFFFF")
 
     def start_diamond_transfer(self) -> None:
-        if getattr(self, "dtx_running", False) or self.farm_enabled:
+        """F6 / button: toggle the diamond mover ON / OFF."""
+        if getattr(self, "dtx_running", False):
+            self.dtx_running = False
+            self.dtx_status = "Off"
+            play_beep_off()
+            self._ui_queue.put(self._refresh_dtx_tab)
             return
         self.dtx_running = True
+        self.dtx_status = "Waiting for the trunk to open..."
+        play_beep_on()
         self._ui_queue.put(self._refresh_dtx_tab)
-        threading.Thread(target=self._diamond_transfer_run, daemon=True).start()
+        threading.Thread(target=self._dtx_worker, daemon=True).start()
+
+    def _dtx_worker(self) -> None:
+        logging.info("[DTX] Diamond mover ON")
+        while self.running and self.dtx_running:
+            if not self.farm_enabled:
+                self._diamond_transfer_run()
+            for _ in range(5):
+                if not self.dtx_running:
+                    break
+                time.sleep(0.1)
+        logging.info("[DTX] Diamond mover OFF")
+        self._ui_queue.put(self._refresh_dtx_tab)
 
     def _diamond_transfer_run(self) -> None:
+        """One pass: if the trunk is open, move every diamond stack in the bag."""
         def status(t: str) -> None:
+            if t != self.dtx_status:
+                logging.info(f"[DTX] {t}")
             self.dtx_status = t
-            logging.info(f"[DTX] {t}")
         try:
-            fh = get_fivem_hwnd()
-            if fh and user32.GetForegroundWindow() != fh:
-                focus_window(fh)
-                time.sleep(0.35)
             mss_cls = getattr(mss, "MSS", mss.mss)
             with mss_cls() as sct:
                 mon_idx = min(max(1, int(self.monitor_var.get())), len(sct.monitors) - 1)
@@ -5339,14 +5359,23 @@ class UnifiedApp:
                         time.sleep(0.05)
                     return None
 
+                fh = get_fivem_hwnd()
+                if fh and user32.GetForegroundWindow() != fh:
+                    status("Waiting: FiveM must be in front")
+                    return
                 f = grab()
                 if not vision.match(f, "inv_header", (850, 90, 1320, 260), threshold=0.65).found:
-                    status("Trunk is not open. Open the trunk first, then press F6.")
+                    status("Waiting for the trunk to open...")
+                    return
+                if find_diamond(f) is None:
+                    status("Trunk open: no diamonds in the bag")
                     return
                 drop_x, drop_y = vision.scale_pt(480, 480)
                 neutral_x, neutral_y = vision.scale_pt(500, 500)
                 moved_total, fails = 0, 0
                 for _ in range(30):
+                    if not self.dtx_running:
+                        return
                     user32.SetCursorPos(neutral_x, neutral_y)
                     time.sleep(0.12)
                     f = grab()
@@ -5365,7 +5394,8 @@ class UnifiedApp:
                         fails += 1
                         logging.warning("[DTX] Quantity box did not appear")
                         if fails >= 3:
-                            status(f"Stopped: quantity box did not appear. Moved {moved_total}.")
+                            status(f"Problem: quantity box did not appear. Moved {moved_total}. Trying again in 10 s.")
+                            time.sleep(10.0)
                             return
                         continue
                     fm = grab()
@@ -5393,18 +5423,19 @@ class UnifiedApp:
                     else:
                         fails += 1
                         if wt2 and wt2[0] >= wt2[1] - 1:
-                            status(f"Stopped: trunk is FULL ({wt2[0]}/{wt2[1]} kg). Moved {moved_total}.")
+                            status(f"Trunk is FULL ({wt2[0]}/{wt2[1]} kg). Turned OFF.")
+                            self.dtx_running = False
                             return
                         if fails >= 3:
-                            status(f"Stopped: diamonds did not move 3 times. Moved {moved_total}.")
+                            status(f"Problem: diamonds did not move 3 times. Moved {moved_total}. Trying again in 10 s.")
+                            time.sleep(10.0)
                             return
                 status(f"Stopped after 30 tries. Moved {moved_total}.")
+                time.sleep(10.0)
         except Exception as e:
             logging.exception("[DTX] error")
             self.dtx_status = f"Error: {e}"
-        finally:
-            self.dtx_running = False
-            self._ui_queue.put(self._refresh_dtx_tab)
+            time.sleep(2.0)
 
     def _refresh_shop_tab(self) -> None:
         if not hasattr(self, "shop_lbls"):
