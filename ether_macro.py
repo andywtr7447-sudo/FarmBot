@@ -78,6 +78,7 @@ SCANCODE_ESC = 0x01
 
 VK_6 = 0x36
 VK_7 = 0x37
+VK_F6 = 0x75
 VK_F7 = 0x76
 VK_F8 = 0x77
 VK_F9 = 0x78
@@ -2965,12 +2966,14 @@ class UnifiedApp:
         self.farm_tab = self._scroll_tab(" ⛏ Ore Farm ")        # Tab 1: Auto Ore Farm
         self.ether_tab = self._scroll_tab(" 🎯 Ether ")          # Tab 2: Ether Minigame
         self.notify_tab = self._scroll_tab(" 🔔 Phone Alert ")   # Tab 3: Phone Alert
+        self.dtx_tab = self._scroll_tab(" 💎 Diamond ")          # Move diamonds bag -> open trunk
         self.settings_tab = self._scroll_tab(" ⚙ Settings ")     # Tab 4: window / capture options
 
         self._build_farm_tab()
         self._build_ether_tab()
         self._build_notify_tab()
         self._build_autoe_tab()
+        self._build_dtx_tab()
         self._build_global_footer()
         # Re-pack the notebook last so the footer is laid out first and can never be squeezed out.
         self.notebook.pack_forget()
@@ -5244,6 +5247,165 @@ class UnifiedApp:
                                      activebackground="#52525B", activeforeground="#FFFFFF")
         self.autoe_stat.configure(text=f"Pressed E: {self.precursor_presses}")
 
+    # -----------------------------------------------------------------------
+    # Diamond transfer: trunk already open -> drag every diamond stack bag -> trunk
+    # -----------------------------------------------------------------------
+    def _build_dtx_tab(self) -> None:
+        card = "#27272A"
+        self.dtx_running = False
+        self.dtx_total = 0
+        self.dtx_status = "Open the trunk in game, then press F6 (or the button)."
+        box = tk.Frame(self.dtx_tab, bg=card, padx=12, pady=10)
+        box.pack(fill="x", padx=12, pady=(12, 4))
+        top = tk.Frame(box, bg=card)
+        top.pack(fill="x")
+        tk.Label(top, text="💎 Move diamonds to trunk", bg=card, fg="#38BDF8",
+                 font=("Segoe UI", 11, "bold")).pack(side="left")
+        self.dtx_stat = tk.Label(top, text="", bg=card, fg="#A1A1AA", font=("Segoe UI", 9))
+        self.dtx_stat.pack(side="right")
+        self.dtx_btn = tk.Button(box, text="▶  Move diamonds now  (F6)", command=self.start_diamond_transfer,
+                                 relief="flat", cursor="hand2", font=("Segoe UI", 10, "bold"), pady=6,
+                                 bg="#0369A1", fg="#FFFFFF", activebackground="#075985", activeforeground="#FFFFFF")
+        self.dtx_btn.pack(fill="x", pady=(8, 4))
+        self.dtx_status_lbl = tk.Label(box, text="", bg=card, fg="#38BDF8", font=("Segoe UI", 9),
+                                       anchor="w", justify="left", wraplength=420)
+        self.dtx_status_lbl.pack(fill="x")
+        tk.Label(box, text="1. Stand at the car and open the trunk yourself.\n2. Press F6. The bot moves every diamond stack from your bag.",
+                 bg=card, fg="#71717A", font=("Segoe UI", 8), anchor="w", justify="left").pack(fill="x", pady=(6, 0))
+        self._refresh_dtx_tab()
+
+    def _refresh_dtx_tab(self) -> None:
+        if not hasattr(self, "dtx_btn"):
+            return
+        self.dtx_stat.configure(text=f"Moved: {self.dtx_total}")
+        self.dtx_status_lbl.configure(text=self.dtx_status)
+        self.dtx_btn.configure(text="■  Working..." if self.dtx_running else "▶  Move diamonds now  (F6)")
+        if self.dtx_running:
+            self.dtx_tab.after(300, self._refresh_dtx_tab)
+
+    def start_diamond_transfer(self) -> None:
+        if getattr(self, "dtx_running", False) or self.farm_enabled:
+            return
+        self.dtx_running = True
+        self._ui_queue.put(self._refresh_dtx_tab)
+        threading.Thread(target=self._diamond_transfer_run, daemon=True).start()
+
+    def _diamond_transfer_run(self) -> None:
+        def status(t: str) -> None:
+            self.dtx_status = t
+            logging.info(f"[DTX] {t}")
+        try:
+            fh = get_fivem_hwnd()
+            if fh and user32.GetForegroundWindow() != fh:
+                focus_window(fh)
+                time.sleep(0.35)
+            mss_cls = getattr(mss, "MSS", mss.mss)
+            with mss_cls() as sct:
+                mon_idx = min(max(1, int(self.monitor_var.get())), len(sct.monitors) - 1)
+                mon = sct.monitors[mon_idx]
+                am = "16:10" if bool(self.aspect_16_10_var.get()) else "16:9"
+                vision = FarmVision(TEMPLATES_DIR, mon["width"], mon["height"], aspect_mode=am)
+                use_dx = bool(self.dxgi_allowed_var.get())
+
+                def grab() -> np.ndarray:
+                    if use_dx:
+                        fr = self.dxgi_capturer.get_frame(max(0, mon_idx - 1))
+                        if fr is not None and fr.shape[1] == mon["width"] and fr.shape[0] == mon["height"]:
+                            return fr
+                    return np.ascontiguousarray(np.array(sct.grab(mon))[:, :, :3])
+
+                def find_diamond(fr: np.ndarray) -> Optional[MatchResult]:
+                    t = vision.templates["ore_diamond"]
+                    x1, y1, x2, y2 = vision.scale_roi(950, 190, 1770, 850)
+                    res = cv2.matchTemplate(fr[y1:y2, x1:x2], t, cv2.TM_CCOEFF_NORMED)
+                    th, tw = t.shape[:2]
+                    for _ in range(6):
+                        _, mv, _, ml = cv2.minMaxLoc(res)
+                        if mv < 0.85:
+                            break
+                        cx, cy = x1 + ml[0] + tw // 2, y1 + ml[1] + th // 2
+                        lbl, dist = vision.ore_color_label(fr, cx, cy)
+                        if mv >= 0.95 or (lbl == "diamond" and dist <= 25.0):
+                            return MatchResult(True, float(mv), int(cx), int(cy))
+                        res[max(0, ml[1] - th // 2):ml[1] + th // 2, max(0, ml[0] - tw // 2):ml[0] + tw // 2] = -1
+                    return None
+
+                def wait_modal(timeout: float = 3.0) -> Optional[MatchResult]:
+                    end = time.perf_counter() + timeout
+                    while time.perf_counter() < end:
+                        m = vision.match(grab(), "modal_header", (700, 310, 1200, 480), threshold=0.68)
+                        if m.found:
+                            return m
+                        time.sleep(0.05)
+                    return None
+
+                f = grab()
+                if not vision.match(f, "inv_header", (850, 90, 1320, 260), threshold=0.65).found:
+                    status("Trunk is not open. Open the trunk first, then press F6.")
+                    return
+                drop_x, drop_y = vision.scale_pt(480, 480)
+                neutral_x, neutral_y = vision.scale_pt(500, 500)
+                moved_total, fails = 0, 0
+                for _ in range(30):
+                    user32.SetCursorPos(neutral_x, neutral_y)
+                    time.sleep(0.12)
+                    f = grab()
+                    if not vision.match(f, "inv_header", (850, 90, 1320, 260), threshold=0.65).found:
+                        status(f"Trunk closed. Moved {moved_total} diamonds.")
+                        return
+                    d = find_diamond(f)
+                    if d is None:
+                        status(f"Done. Moved {moved_total} diamonds. None left in the bag.")
+                        return
+                    wt = vision.read_trunk_weight_text(f)
+                    status(f"Moving diamonds from ({d.center_x}, {d.center_y})...")
+                    mouse_drag(d.center_x, d.center_y, drop_x, drop_y, steps=10, duration=0.15, settle=0.05, release_wait=0.05)
+                    modal = wait_modal()
+                    if not modal:
+                        fails += 1
+                        logging.warning("[DTX] Quantity box did not appear")
+                        if fails >= 3:
+                            status(f"Stopped: quantity box did not appear. Moved {moved_total}.")
+                            return
+                        continue
+                    fm = grab()
+                    mb = vision.match(fm, "modal_max_btn", (970, 530, 1170, 670), threshold=0.68)
+                    ex, ey = modal.center_x + int(round(205 * vision.sx)), modal.center_y + int(round(211 * vision.sy))
+                    ok = mb.found and abs(mb.center_x - ex) <= 20 * vision.sx and abs(mb.center_y - ey) <= 20 * vision.sy
+                    mouse_click(mb.center_x if ok else ex, mb.center_y if ok else ey, hold_ms=35.0)
+                    time.sleep(0.12)
+                    mouse_click(modal.center_x + int(round(156 * vision.sx)), modal.center_y + int(round(276 * vision.sy)), hold_ms=35.0)
+                    user32.SetCursorPos(neutral_x, neutral_y)
+                    time.sleep(0.9)
+                    f2 = grab()
+                    wt2 = vision.read_trunk_weight_text(f2)
+                    n = int(wt2[0] - wt[0]) if (wt and wt2) else None
+                    d2 = find_diamond(f2)
+                    still = d2 is not None and abs(d2.center_x - d.center_x) < 15 and abs(d2.center_y - d.center_y) < 15
+                    if n is not None and n > 0:
+                        moved_total += n
+                        self.dtx_total += n
+                        fails = 0
+                        logging.info(f"[DTX] Trunk {wt[0]} -> {wt2[0]} kg: moved {n} diamonds")
+                    elif not still:
+                        fails = 0
+                        logging.info("[DTX] Stack left the bag (weight unreadable)")
+                    else:
+                        fails += 1
+                        if wt2 and wt2[0] >= wt2[1] - 1:
+                            status(f"Stopped: trunk is FULL ({wt2[0]}/{wt2[1]} kg). Moved {moved_total}.")
+                            return
+                        if fails >= 3:
+                            status(f"Stopped: diamonds did not move 3 times. Moved {moved_total}.")
+                            return
+                status(f"Stopped after 30 tries. Moved {moved_total}.")
+        except Exception as e:
+            logging.exception("[DTX] error")
+            self.dtx_status = f"Error: {e}"
+        finally:
+            self.dtx_running = False
+            self._ui_queue.put(self._refresh_dtx_tab)
+
     def _refresh_shop_tab(self) -> None:
         if not hasattr(self, "shop_lbls"):
             return
@@ -6424,6 +6586,7 @@ class UnifiedApp:
         safe_type_was_down = False
         f10_was_down = False
         f12_was_down = False
+        f6_was_down = False
         tray_was_down = False
 
         with mss_cls() as sct:
@@ -6498,6 +6661,12 @@ class UnifiedApp:
                     self.farm_paused = False
                     self.farm_status_text = "Emergency Stop (F12) pressed."
                 f12_was_down = f12_down
+
+                # Diamond transfer (F6): trunk must already be open
+                f6_down = bool(user32.GetAsyncKeyState(VK_F6) & 0x8000)
+                if f6_down and not f6_was_down:
+                    self.start_diamond_transfer()
+                f6_was_down = f6_down
 
                 # 2. Pause / Resume Farm (F10)
                 f10_down = bool(user32.GetAsyncKeyState(VK_F10) & 0x8000)
